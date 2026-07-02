@@ -5,6 +5,7 @@ use blake2::{Blake2b, Digest};
 use std::fs::File;
 use std::io::{Read, BufReader};
 use std::path::Path;
+use std::sync::LazyLock;
 
 const CRC32_POLY: u32 = 0xEDB88320;
 
@@ -61,7 +62,7 @@ fn build_crc32_table() -> [u32; 256] {
     table
 }
 
-static CRC32_TABLE: std::sync::LazyLock<[u32; 256]> = std::sync::LazyLock::new(build_crc32_table);
+static CRC32_TABLE: LazyLock<[u32; 256]> = LazyLock::new(build_crc32_table);
 
 pub fn hash_bytes(data: &[u8], algo: Algorithm) -> Option<String> {
     match algo {
@@ -101,7 +102,23 @@ pub fn hash_bytes(data: &[u8], algo: Algorithm) -> Option<String> {
     }
 }
 
-pub fn hash_file(path: &Path, algo: Algorithm) -> Option<String> {
+pub fn hash_file(path: &Path, algo: Algorithm, size_hint: Option<u64>) -> Option<String> {
+    let use_mmap = match algo {
+        Algorithm::Crc32 | Algorithm::Blake2b => false,
+        _ => {
+            let size = size_hint.unwrap_or_else(|| {
+                std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+            });
+            size > 100 * 1024 * 1024
+        }
+    };
+
+    if use_mmap {
+        if let Some(result) = hash_file_memory_mapped(path, algo) {
+            return Some(result);
+        }
+    }
+
     match algo {
         Algorithm::Crc32 => hash_file_crc32_streaming(path),
         Algorithm::Blake2b => hash_file_blake2b_streaming(path),
@@ -192,21 +209,7 @@ fn hash_file_buffered(path: &Path, algo: Algorithm) -> Option<String> {
 }
 
 pub fn hash_file_optimized(path: &Path, algo: Algorithm) -> Option<String> {
-    match algo {
-        Algorithm::Crc32 | Algorithm::Blake2b => hash_file(path, algo),
-        _ => {
-            let meta = std::fs::metadata(path).ok()?;
-            let file_size = meta.len();
-
-            if file_size > 100 * 1024 * 1024 {
-                if let Some(result) = hash_file_memory_mapped(path, algo) {
-                    return Some(result);
-                }
-            }
-
-            hash_file(path, algo)
-        }
-    }
+    hash_file(path, algo, None)
 }
 
 fn hash_file_memory_mapped(path: &Path, algo: Algorithm) -> Option<String> {
@@ -217,6 +220,12 @@ fn hash_file_memory_mapped(path: &Path, algo: Algorithm) -> Option<String> {
 }
 
 pub fn process_single_file(path: &Path, algo: Algorithm) -> FileHashResult {
+    process_single_file_with_size(path, algo, None)
+}
+
+/// Same as process_single_file but accepts a pre-fetched file size
+/// to skip the redundant metadata() syscall.
+pub fn process_single_file_with_size(path: &Path, algo: Algorithm, size: Option<u64>) -> FileHashResult {
     let mut result = FileHashResult {
         original_path: path.to_path_buf(),
         new_path: path.to_path_buf(),
@@ -226,7 +235,7 @@ pub fn process_single_file(path: &Path, algo: Algorithm) -> FileHashResult {
         needs_rename: false,
     };
 
-    match hash_file_optimized(path, algo) {
+    match hash_file(path, algo, size) {
         Some(hash) => {
             let extension = path.extension()
                 .and_then(|e| e.to_str())

@@ -1,10 +1,7 @@
 # Node
 node_modules/
 
-# Rust / Tauri
-src-tauri/target/
-rust/target/
-gui/target/
+*/target/
 
 # Tauri build output
 dist/

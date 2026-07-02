@@ -6,6 +6,7 @@ mod workers;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 pub use hash::Algorithm;
 pub use scanner::ScannedFile;
@@ -38,7 +39,12 @@ pub trait ProgressReporter: Send + Sync {
 
 /// Process files in the given directory with the specified options.
 /// Output is sent through the reporter.
-pub fn process_directory(options: ProcessOptions, reporter: Arc<dyn ProgressReporter + Send + Sync>) {
+/// The cancel flag can be set to true from another thread to abort processing.
+pub fn process_directory(
+    options: ProcessOptions,
+    reporter: Arc<dyn ProgressReporter + Send + Sync>,
+    cancel: Arc<AtomicBool>,
+) {
     match options.mode {
         ProcessingMode::SingleThread => {
             workers::process_single_threaded(
@@ -48,6 +54,7 @@ pub fn process_directory(options: ProcessOptions, reporter: Arc<dyn ProgressRepo
                 options.dry_run,
                 options.allowed_extensions,
                 reporter,
+                cancel,
             );
         }
         ProcessingMode::MultiThread => {
@@ -59,6 +66,7 @@ pub fn process_directory(options: ProcessOptions, reporter: Arc<dyn ProgressRepo
                 options.allowed_extensions,
                 options.num_threads,
                 reporter,
+                cancel,
             );
         }
         ProcessingMode::BatchMode => {
@@ -71,6 +79,7 @@ pub fn process_directory(options: ProcessOptions, reporter: Arc<dyn ProgressRepo
                 options.num_threads,
                 options.batch_size,
                 reporter,
+                cancel,
             );
         }
     }

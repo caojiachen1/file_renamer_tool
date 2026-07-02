@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use crossbeam_channel::{bounded, TryRecvError};
 use file_renamer_lib::{Algorithm, ProcessingMode, ProcessOptions, ProgressReporter};
@@ -35,6 +36,7 @@ pub struct App {
     log_path: Option<String>,
     total_lines: usize,
     rx: Option<crossbeam_channel::Receiver<String>>,
+    cancel_flag: Arc<AtomicBool>,
 }
 
 pub fn new() -> (App, Task<Message>) {
@@ -44,6 +46,7 @@ pub fn new() -> (App, Task<Message>) {
         recursive: false, execute: false, is_running: false,
         lines: VecDeque::new(), display_cache: String::new(), cache_dirty: false,
         log_writer: None, log_path: None, total_lines: 0, rx: None,
+        cancel_flag: Arc::new(AtomicBool::new(false)),
     }, Task::none())
 }
 
@@ -118,14 +121,17 @@ pub fn update(app: &mut App, msg: Message) -> Task<Message> {
 
             let (tx, rx) = bounded::<String>(256);
             app.rx = Some(rx);
+            app.cancel_flag.store(false, Ordering::Relaxed);
 
+            let cancel = Arc::clone(&app.cancel_flag);
             std::thread::spawn(move || {
                 let reporter = Arc::new(ChannelReporter { tx });
-                file_renamer_lib::process_directory(options, reporter);
+                file_renamer_lib::process_directory(options, reporter, cancel);
             });
         }
 
         Message::Stop => {
+            app.cancel_flag.store(true, Ordering::Relaxed);
             app.is_running = false;
             app.rx = None;
             app.log_writer = None;

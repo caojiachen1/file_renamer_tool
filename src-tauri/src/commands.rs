@@ -6,9 +6,8 @@ use std::time::{Duration, Instant};
 use tauri::Emitter;
 use file_renamer_lib::{Algorithm, ProcessOptions, ProcessingMode, ProgressReporter, process_directory};
 
-/// Shared state for the processing task
 pub struct AppState {
-    cancel_flag: Arc<AtomicBool>,
+    pub cancel_flag: Arc<AtomicBool>,
 }
 
 impl Default for AppState {
@@ -19,48 +18,67 @@ impl Default for AppState {
     }
 }
 
-/// Tauri event reporter that batches output to reduce IPC overhead
-struct TauriReporter {
+/// Low-frequency reporter: buffers output, flushes every 200ms or 4KB.
+/// Same pattern as iced's crossbeam_channel + 16ms Tick, but tuned for Tauri IPC.
+///
+/// Optimization: checks buf.len() first (1 lock) and only checks time (2nd lock)
+/// if the buffer is small — avoids the time lock entirely during high throughput.
+struct LowFreqReporter {
     app: tauri::AppHandle,
-    buffer: Mutex<String>,
+    buf: Mutex<String>,
     last_flush: Mutex<Instant>,
 }
 
-impl TauriReporter {
+impl LowFreqReporter {
     fn new(app: tauri::AppHandle) -> Self {
         Self {
             app,
-            buffer: Mutex::new(String::with_capacity(8192)),
+            buf: Mutex::new(String::with_capacity(4096)),
             last_flush: Mutex::new(Instant::now()),
         }
     }
 
+    #[inline]
     fn flush(&self) {
-        let mut buf = self.buffer.lock().unwrap();
-        if buf.is_empty() {
+        let mut b = self.buf.lock().unwrap();
+        if b.is_empty() {
             return;
         }
-        let text = std::mem::take(&mut *buf);
-        drop(buf);
-        let _ = self.app.emit("cli-output", serde_json::json!({"text": text}));
+        let text = std::mem::take(&mut *b);
+        drop(b);
+        let _ = self.app.emit("cli-output", serde_json::Value::Object({
+            let mut m = serde_json::Map::with_capacity(1);
+            m.insert("text".into(), serde_json::Value::String(text));
+            m
+        }));
     }
 
+    #[inline]
     fn try_flush(&self) {
-        let should_flush = {
-            let buf = self.buffer.lock().unwrap();
-            let last = self.last_flush.lock().unwrap();
-            buf.len() > 4096 || last.elapsed() > Duration::from_millis(50)
+        // Fast path: only need buf lock — if buffer is large, flush immediately
+        // without touching the time lock at all.
+        let buf_large = {
+            let b = self.buf.lock().unwrap();
+            b.len() > 4096
         };
-        if should_flush {
+
+        let do_flush = buf_large || {
+            // Slow path: buffer is small, check if enough time has passed
+            let lf = self.last_flush.lock().unwrap();
+            lf.elapsed() > Duration::from_millis(200)
+        };
+
+        if do_flush {
             self.flush();
             *self.last_flush.lock().unwrap() = Instant::now();
         }
     }
 }
 
-impl ProgressReporter for TauriReporter {
+impl ProgressReporter for LowFreqReporter {
+    #[inline]
     fn on_output(&self, text: &str) {
-        self.buffer.lock().unwrap().push_str(text);
+        self.buf.lock().unwrap().push_str(text);
         self.try_flush();
     }
 }
@@ -93,16 +111,12 @@ pub async fn run_cli(
         return Err(format!("路径不是文件夹: {}", dir));
     }
 
-    // Reset cancel flag
     state.cancel_flag.store(false, Ordering::Relaxed);
 
     let algo = algorithm.unwrap_or_else(|| "MD5".to_string()).to_uppercase();
-    let algorithm = match Algorithm::from_str(&algo) {
-        Some(a) => a,
-        None => {
-            return Err(format!("不支持的算法: {}", algo));
-        }
-    };
+    let algorithm = Algorithm::from_str(&algo).ok_or_else(|| {
+        format!("不支持的算法: {}", algo)
+    })?;
 
     let m = mode.unwrap_or_else(|| "multi-thread".to_string()).to_lowercase();
     let processing_mode = match m.as_str() {
@@ -152,21 +166,21 @@ pub async fn run_cli(
         mode: processing_mode,
     };
 
-    let reporter = Arc::new(TauriReporter::new(app.clone()));
-
-    // Run processing in a blocking thread to avoid blocking the async runtime
-    let _cancel_flag = state.cancel_flag.clone();
-    let reporter_for_done = reporter.clone();
-    tokio::task::spawn_blocking(move || {
-        process_directory(options, reporter);
-
-        // Flush any remaining buffered output
-        reporter_for_done.flush();
-
-        let _ = app.emit(
-            "cli-output",
-            serde_json::json!({"text": "", "done": true}),
-        );
+    // std::thread::spawn — same as iced, zero tokio overhead
+    let reporter = Arc::new(LowFreqReporter::new(app.clone()));
+    let reporter_clone = reporter.clone();
+    let cancel = Arc::clone(&state.cancel_flag);
+    std::thread::spawn(move || {
+        process_directory(options, reporter_clone, cancel);
+        // Final flush
+        reporter.flush();
+        // Signal done
+        let _ = app.emit("cli-output", serde_json::Value::Object({
+            let mut m = serde_json::Map::with_capacity(2);
+            m.insert("text".into(), serde_json::Value::String(String::new()));
+            m.insert("done".into(), serde_json::Value::Bool(true));
+            m
+        }));
     });
 
     Ok(())
@@ -180,7 +194,6 @@ pub async fn stop_cli(state: tauri::State<'_, AppState>) -> Result<bool, String>
 
 #[tauri::command]
 pub fn which_exe() -> serde_json::Value {
-    // Library mode - no external exe needed
     serde_json::json!({
         "path": "built-in",
         "exists": true,

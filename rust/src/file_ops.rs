@@ -15,16 +15,9 @@ pub fn rename_file(old_path: &Path, new_path: &Path) -> Result<(), RenameError> 
         });
     }
 
-    match std::fs::metadata(old_path) {
-        Ok(_) => {}
-        Err(e) => {
-            return Err(RenameError {
-                error_code: "SOURCE_ACCESS_ERROR".to_string(),
-                error_message: format!("Cannot access source file: {}", e),
-                suggestion: "Check file permissions or if file is locked by another process".to_string(),
-            });
-        }
-    }
+    // No redundant metadata() check here — std::fs::rename returns
+    // appropriate OS errors (ENOENT, EACCES, etc.) if the source is
+    // inaccessible, so a pre-check would be a wasted syscall.
 
     match std::fs::rename(old_path, new_path) {
         Ok(_) => Ok(()),

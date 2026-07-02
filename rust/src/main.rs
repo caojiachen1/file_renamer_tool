@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use file_renamer_lib::{Algorithm, ProcessOptions, ProcessingMode, ProgressReporter, process_directory};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 struct StdoutReporter;
 
@@ -116,5 +117,6 @@ fn main() {
     };
 
     let reporter = Arc::new(StdoutReporter);
-    process_directory(options, reporter);
+    let cancel = Arc::new(AtomicBool::new(false));
+    process_directory(options, reporter, cancel);
 }

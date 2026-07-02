@@ -1,7 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Condvar};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -57,8 +57,8 @@ pub fn print_usage() {
     println!("  -y, --yes               Auto-confirm without user interaction");
     println!("  -t, --threads <n>       Number of processing threads [default: auto-detect]");
     println!("  -b, --batch <n>         Batch size for processing [default: auto-calculate]");
-    println!("  --single-thread         Use single-threaded processing");
-    println!("  --multi-thread          Use multi-threaded processing [default]");
+    println!("  --single-thread         Use single-threaded processing mode");
+    println!("  --multi-thread          Use multi-threaded processing mode [default]");
     println!("  --batch-mode            Use batch processing mode");
     println!("  -h, --help              Show this help message");
 }
@@ -75,26 +75,7 @@ struct WorkerContext {
     failed_renames: FailedRenameCollector,
 }
 
-#[derive(Clone)]
-struct OutputEntry {
-    content: String,
-    ready: bool,
-}
-
-fn store_output(
-    buffers: &Arc<Mutex<HashMap<usize, OutputEntry>>>,
-    cv: &Arc<Condvar>,
-    cv_mutex: &Arc<Mutex<()>>,
-    idx: usize,
-    content: String,
-) {
-    {
-        let mut map = buffers.lock().unwrap();
-        map.insert(idx, OutputEntry { content, ready: true });
-    }
-    let _lock = cv_mutex.lock().unwrap();
-    cv.notify_all();
-}
+// ── Single-threaded ──────────────────────────────────────────
 
 pub fn process_single_threaded(
     directory: &Path,
@@ -103,6 +84,7 @@ pub fn process_single_threaded(
     dry_run: bool,
     allowed_extensions: HashSet<String>,
     reporter: SharedReporter,
+    cancel: Arc<AtomicBool>,
 ) {
     let start = Instant::now();
 
@@ -147,6 +129,11 @@ pub fn process_single_threaded(
     let failed_renames = FailedRenameCollector::new();
 
     for (idx, scanned) in files.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            reporter.on_output("\nCancelled by user.\n");
+            break;
+        }
+
         let file = &scanned.path;
         let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("<Error reading filename>");
         reporter.on_output(&format!(
@@ -158,7 +145,8 @@ pub fn process_single_threaded(
 
         processed_count += 1;
 
-        let hash_result = hash::process_single_file(file, algorithm);
+        // Use pre-fetched size from scan to skip redundant metadata() syscall
+        let hash_result = hash::process_single_file_with_size(file, algorithm, Some(scanned.size));
         if !hash_result.success {
             reporter.on_output(&format!("  Error: {}\n\n", hash_result.error));
             continue;
@@ -245,6 +233,8 @@ pub fn process_single_threaded(
     }
 }
 
+// ── Multi-threaded ───────────────────────────────────────────
+
 pub fn process_multi_threaded(
     directory: &Path,
     algorithm: Algorithm,
@@ -253,6 +243,7 @@ pub fn process_multi_threaded(
     allowed_extensions: HashSet<String>,
     num_threads: usize,
     reporter: SharedReporter,
+    cancel: Arc<AtomicBool>,
 ) {
     let start = Instant::now();
 
@@ -305,46 +296,39 @@ pub fn process_multi_threaded(
         failed_renames: FailedRenameCollector::new(),
     });
 
-    let output_buffers: Arc<Mutex<HashMap<usize, OutputEntry>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-    let next_output: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
-    let output_cv_mutex: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
-    let output_cv: Arc<Condvar> = Arc::new(Condvar::new());
-    let workers_done: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+    // Per-entry mutex array: each worker only locks its own slot.
+    // No global HashMap lock, no Condvar contention.
+    let output_slots: Arc<Vec<Mutex<Option<String>>>> =
+        Arc::new((0..total_files).map(|_| Mutex::new(None)).collect());
+    let done_count = Arc::new(AtomicUsize::new(0));
 
     let mut handles = Vec::with_capacity(num_threads);
     for _ in 0..num_threads {
         let ctx_clone = Arc::clone(&ctx);
-        let bufs_clone = Arc::clone(&output_buffers);
-        let cv_clone = Arc::clone(&output_cv);
-        let cv_mutex_clone = Arc::clone(&output_cv_mutex);
-        let done_clone = Arc::clone(&workers_done);
+        let slots_clone = Arc::clone(&output_slots);
+        let done_clone = Arc::clone(&done_count);
+        let cancel_clone = Arc::clone(&cancel);
         handles.push(thread::spawn(move || {
-            worker_fn(ctx_clone, bufs_clone, cv_clone, cv_mutex_clone, done_clone);
+            worker_fn(ctx_clone, slots_clone, done_clone, cancel_clone);
         }));
     }
 
-    let out_bufs = Arc::clone(&output_buffers);
-    let out_next = Arc::clone(&next_output);
-    let out_cv = Arc::clone(&output_cv);
-    let out_cv_mutex = Arc::clone(&output_cv_mutex);
-    let out_done = Arc::clone(&workers_done);
+    let out_slots = Arc::clone(&output_slots);
     let out_reporter = Arc::clone(&reporter);
     let output_handle = thread::spawn(move || {
-        output_worker_fn(out_bufs, out_next, out_cv, out_cv_mutex, out_done, total_files, out_reporter);
+        output_worker_fn(out_slots, total_files, out_reporter);
     });
 
     for h in handles {
         let _ = h.join();
     }
 
-    workers_done.store(true, Ordering::SeqCst);
-    {
-        let _lock = output_cv_mutex.lock().unwrap();
-    }
-    output_cv.notify_one();
-
+    // Wake output thread in case it's sleeping on the last entries
     let _ = output_handle.join();
+
+    if cancel.load(Ordering::Relaxed) {
+        reporter.on_output("\nCancelled by user.\n");
+    }
 
     reporter.on_output("===========================================\n");
 
@@ -390,23 +374,29 @@ pub fn process_multi_threaded(
         reporter.on_output(&format!("Throughput: {:.2} files/second\n", throughput));
     }
 
-    reporter.on_output(&format!("Performance: {} threads utilized with sequential output\n", num_threads));
+    reporter.on_output(&format!("Performance: {} threads utilized with per-entry lock output\n", num_threads));
 }
 
+/// Worker thread: grabs file indices atomically, hashes, renames, stores output
+/// into its own per-entry mutex slot (no global lock contention).
 fn worker_fn(
     ctx: Arc<WorkerContext>,
-    output_buffers: Arc<Mutex<HashMap<usize, OutputEntry>>>,
-    cv: Arc<Condvar>,
-    cv_mutex: Arc<Mutex<()>>,
-    _workers_done: Arc<AtomicBool>,
+    output_slots: Arc<Vec<Mutex<Option<String>>>>,
+    done_count: Arc<AtomicUsize>,
+    cancel: Arc<AtomicBool>,
 ) {
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+
         let file_idx = ctx.next_index.fetch_add(1, Ordering::Relaxed);
         if file_idx >= ctx.files.len() {
             break;
         }
 
-        let file = &ctx.files[file_idx].path;
+        let scanned = &ctx.files[file_idx];
+        let file = &scanned.path;
         let mut buffer = String::new();
 
         match file.file_name().and_then(|n| n.to_str()) {
@@ -425,17 +415,21 @@ fn worker_fn(
                     ctx.files.len()
                 ));
                 ctx.skipped_count.fetch_add(1, Ordering::Relaxed);
-                store_output(&output_buffers, &cv, &cv_mutex, file_idx, buffer);
+                // Store output and signal done
+                *output_slots[file_idx].lock().unwrap() = Some(buffer);
+                done_count.fetch_add(1, Ordering::Release);
                 continue;
             }
         }
 
         ctx.processed_count.fetch_add(1, Ordering::Relaxed);
 
-        let hash_result = hash::process_single_file(file, ctx.algorithm);
+        // Use pre-fetched size from scan to skip redundant metadata() syscall
+        let hash_result = hash::process_single_file_with_size(file, ctx.algorithm, Some(scanned.size));
         if !hash_result.success {
             buffer.push_str(&format!("  Error: {}\n\n", hash_result.error));
-            store_output(&output_buffers, &cv, &cv_mutex, file_idx, buffer);
+            *output_slots[file_idx].lock().unwrap() = Some(buffer);
+            done_count.fetch_add(1, Ordering::Release);
             continue;
         }
 
@@ -473,64 +467,39 @@ fn worker_fn(
             buffer.push_str("  Status: Preview only (will be renamed)\n\n");
         }
 
-        store_output(&output_buffers, &cv, &cv_mutex, file_idx, buffer);
+        // Store output into per-entry slot — only this index's mutex is locked
+        *output_slots[file_idx].lock().unwrap() = Some(buffer);
+        done_count.fetch_add(1, Ordering::Release);
     }
 }
 
+/// Output thread: reads per-entry slots sequentially, no global lock.
+/// Sleeps 1ms when the next entry isn't ready yet — negligible overhead
+/// since the output thread is never on the critical path for throughput.
 fn output_worker_fn(
-    buffers: Arc<Mutex<HashMap<usize, OutputEntry>>>,
-    next_output: Arc<AtomicUsize>,
-    cv: Arc<Condvar>,
-    cv_mutex: Arc<Mutex<()>>,
-    workers_done: Arc<AtomicBool>,
+    slots: Arc<Vec<Mutex<Option<String>>>>,
     total_files: usize,
     reporter: SharedReporter,
 ) {
-    loop {
-        let current = next_output.load(Ordering::Relaxed);
-        if current >= total_files {
-            break;
-        }
-
-        let is_ready = {
-            let map = buffers.lock().unwrap();
-            map.get(&current).map_or(false, |e| e.ready)
-        };
-
-        if !is_ready {
-            let lock = cv_mutex.lock().unwrap();
-            let is_ready = {
-                let map = buffers.lock().unwrap();
-                map.get(&current).map_or(false, |e| e.ready)
-            };
-            if !is_ready {
-                if workers_done.load(Ordering::Relaxed) {
+    for idx in 0..total_files {
+        // Spin-wait with 1ms sleep until this entry is ready
+        loop {
+            {
+                let slot = slots[idx].lock().unwrap();
+                if slot.is_some() {
+                    let content = slot.as_ref().unwrap();
+                    if !content.is_empty() {
+                        reporter.on_output(content);
+                    }
                     break;
                 }
-                let _guard = cv.wait(lock);
-                continue;
             }
-        }
-
-        loop {
-            let idx = next_output.load(Ordering::Relaxed);
-            if idx >= total_files {
-                break;
-            }
-            let entry = {
-                let map = buffers.lock().unwrap();
-                map.get(&idx).cloned()
-            };
-            match entry {
-                Some(e) if e.ready => {
-                    reporter.on_output(&e.content);
-                    next_output.fetch_add(1, Ordering::Relaxed);
-                }
-                _ => break,
-            }
+            thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }
+
+// ── Batch mode ───────────────────────────────────────────────
 
 pub fn process_batch_mode(
     directory: &Path,
@@ -541,6 +510,7 @@ pub fn process_batch_mode(
     num_threads: usize,
     batch_size: usize,
     reporter: SharedReporter,
+    cancel: Arc<AtomicBool>,
 ) {
     let start = Instant::now();
 
@@ -606,20 +576,23 @@ pub fn process_batch_mode(
         failed_renames: FailedRenameCollector::new(),
     });
 
-    let stdout_mutex: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
-
     let mut handles = Vec::with_capacity(num_threads);
     for _ in 0..num_threads {
         let ctx_clone = Arc::clone(&ctx);
         let batches_clone = batches.clone();
-        let stdout_clone = Arc::clone(&stdout_mutex);
+        let reporter_clone = Arc::clone(&reporter);
+        let cancel_clone = Arc::clone(&cancel);
         handles.push(thread::spawn(move || {
-            batch_worker_fn(ctx_clone, batches_clone, stdout_clone);
+            batch_worker_fn(ctx_clone, batches_clone, reporter_clone, cancel_clone);
         }));
     }
 
     for h in handles {
         let _ = h.join();
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        reporter.on_output("\nCancelled by user.\n");
     }
 
     reporter.on_output("===========================================\n");
@@ -673,10 +646,13 @@ pub fn process_batch_mode(
     ));
 }
 
+/// Batch worker: processes files in batch chunks, uses reporter directly
+/// (no stdout print — that would deadlock in Tauri where nobody reads stdout).
 fn batch_worker_fn(
     ctx: Arc<WorkerContext>,
     batches: Vec<Vec<ScannedFile>>,
-    stdout_mutex: Arc<Mutex<()>>,
+    reporter: SharedReporter,
+    cancel: Arc<AtomicBool>,
 ) {
     let batch_size = match batches.first() {
         Some(first) => first.len(),
@@ -684,6 +660,10 @@ fn batch_worker_fn(
     };
 
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+
         let batch_idx = ctx.next_index.fetch_add(1, Ordering::Relaxed);
         if batch_idx >= batches.len() {
             break;
@@ -692,6 +672,10 @@ fn batch_worker_fn(
         let batch = &batches[batch_idx];
 
         for (file_idx, scanned) in batch.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+
             let file = &scanned.path;
             let global_index = batch_idx * batch_size + file_idx;
 
@@ -707,8 +691,7 @@ fn batch_worker_fn(
                     ctx.files.len()
                 ));
                 ctx.skipped_count.fetch_add(1, Ordering::Relaxed);
-                let _guard = stdout_mutex.lock().unwrap();
-                print!("{}", out);
+                reporter.on_output(&out);
                 continue;
             }
 
@@ -721,11 +704,11 @@ fn batch_worker_fn(
                 file_name_str
             ));
 
-            let hash_result = hash::process_single_file(file, ctx.algorithm);
+            // Use pre-fetched size from scan to skip redundant metadata() syscall
+            let hash_result = hash::process_single_file_with_size(file, ctx.algorithm, Some(scanned.size));
             if !hash_result.success {
                 out.push_str(&format!("  Error: {}\n\n", hash_result.error));
-                let _guard = stdout_mutex.lock().unwrap();
-                print!("{}", out);
+                reporter.on_output(&out);
                 continue;
             }
 
@@ -765,8 +748,8 @@ fn batch_worker_fn(
 
             ctx.processed_count.fetch_add(1, Ordering::Relaxed);
 
-            let _guard = stdout_mutex.lock().unwrap();
-            print!("{}", out);
+            // Use reporter instead of print! — works in both CLI and Tauri
+            reporter.on_output(&out);
         }
     }
 }
