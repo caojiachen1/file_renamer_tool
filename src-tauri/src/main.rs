@@ -15,6 +15,7 @@ fn main() {
             commands::run_cli,
             commands::stop_cli,
             commands::browse_folder,
+            commands::read_log_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

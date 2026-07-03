@@ -103,22 +103,29 @@ pub fn hash_bytes(data: &[u8], algo: Algorithm) -> Option<String> {
 }
 
 pub fn hash_file(path: &Path, algo: Algorithm, size_hint: Option<u64>) -> Option<String> {
-    let use_mmap = match algo {
-        Algorithm::Crc32 | Algorithm::Blake2b => false,
-        _ => {
-            let size = size_hint.unwrap_or_else(|| {
-                std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
-            });
-            size > 100 * 1024 * 1024
-        }
-    };
+    let size = size_hint.unwrap_or_else(|| {
+        std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+    });
 
-    if use_mmap {
-        if let Some(result) = hash_file_memory_mapped(path, algo) {
-            return Some(result);
+    // Small files: single fs::read syscall, no BufReader heap allocation
+    if size > 0 && size <= 64 * 1024 {
+        let data = std::fs::read(path).ok()?;
+        return hash_bytes(&data, algo);
+    }
+
+    // Large files (>100MB): memory-mapped I/O for zero-copy hashing
+    if size > 100 * 1024 * 1024 {
+        match algo {
+            Algorithm::Crc32 | Algorithm::Blake2b => {}
+            _ => {
+                if let Some(result) = hash_file_memory_mapped(path, algo) {
+                    return Some(result);
+                }
+            }
         }
     }
 
+    // Medium files: buffered streaming
     match algo {
         Algorithm::Crc32 => hash_file_crc32_streaming(path),
         Algorithm::Blake2b => hash_file_blake2b_streaming(path),
