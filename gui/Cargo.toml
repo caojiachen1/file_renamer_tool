@@ -8,9 +8,12 @@ name = "FileRenamer"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14", features = ["tokio"] }
+iced = { version = "0.14", features = ["tokio", "image"] }
 file-renamer-lib = { path = "../rust" }
 tokio = { version = "1", features = ["full"] }
 num_cpus = "1"
 rfd = "0.15"
 crossbeam-channel = "0.5"
+
+[build-dependencies]
+winres = "0.1"
