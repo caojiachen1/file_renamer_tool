@@ -15,7 +15,7 @@ use crate::theme::colors;
 const ALG: &[&str] = &["MD5","SHA1","SHA256","SHA512","CRC32","BLAKE2B"];
 const MOD: &[(&str,&str)] = &[("multi-thread","Multi Thread (默认)"),("batch-mode","Batch Mode"),("single-thread","Single Thread")];
 const DISPLAY_LINES: usize = 2000;
-const LOG_DIR: &str = "logs";
+fn log_dir() -> PathBuf { std::env::temp_dir().join("FileRenamerTool") }
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -81,9 +81,10 @@ pub fn update(app: &mut App, msg: Message) -> Task<Message> {
             rebuild_display(app);
 
             // Create log file
-            let _ = std::fs::create_dir_all(LOG_DIR);
+            let log_dir = log_dir();
+            let _ = std::fs::create_dir_all(&log_dir);
             let ts = timestamp_tag();
-            let path = format!("{}/run_{}.log", LOG_DIR, ts);
+            let path = log_dir.join(format!("run_{}.log", ts)).to_string_lossy().to_string();
             app.log_path = Some(path.clone());
             app.log_writer = File::create(&path).ok().map(|f| BufWriter::with_capacity(64*1024, f));
 
