@@ -259,32 +259,30 @@ impl App {
     }
 
     fn view_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(
-            egui::RichText::new("设置")
-                .size(16.0)
-                .color(colors::ACCENT)
-                .strong(),
-        );
+        theme::heading(ui, "设置");
+        ui.add_space(4.0);
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(ui.available_height());
 
-            ui.label(egui::RichText::new("目录路径").color(colors::TEXT_SECONDARY));
+            theme::section_label(ui, "目录路径");
             ui.horizontal(|ui| {
-                let button_width = 72.0;
+                let button_width = 84.0;
                 let edit_width = ui.available_width() - button_width - ui.spacing().item_spacing.x;
                 ui.add_sized(
-                    [edit_width, 28.0],
+                    [edit_width, 34.0],
                     egui::TextEdit::singleline(&mut self.directory)
-                        .hint_text("例如：D:\\Downloads"),
+                        .hint_text("例如：D:\\Downloads")
+                        .margin(egui::Margin::symmetric(10, 8)),
                 );
                 if ui
-                    .add_sized([button_width, 28.0], egui::Button::new("选择..."))
+                    .add_sized([button_width, 34.0], egui::Button::new("选择...").corner_radius(6))
                     .clicked()
                 {
                     self.browse_folder(ctx);
                 }
             });
+            ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(
                     "请输入本机磁盘中的文件夹路径，或使用\"选择...\"打开文件夹对话框",
@@ -293,9 +291,9 @@ impl App {
                 .color(colors::TEXT_DISABLED),
             );
 
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("算法").color(colors::TEXT_SECONDARY));
+            theme::section_label(ui, "算法");
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for (i, name) in ALG.iter().enumerate() {
                     if theme::toggle_button(ui, self.algorithm_index == i, name).clicked() {
                         self.algorithm_index = i;
@@ -303,9 +301,9 @@ impl App {
                 }
             });
 
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("模式").color(colors::TEXT_SECONDARY));
+            theme::section_label(ui, "模式");
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for (i, (_, label)) in MODES.iter().enumerate() {
                     if theme::toggle_button(ui, self.mode_index == i, label).clicked() {
                         self.mode_index = i;
@@ -313,52 +311,57 @@ impl App {
                 }
             });
 
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("扩展名过滤").color(colors::TEXT_SECONDARY));
-            ui.add(
+            theme::section_label(ui, "扩展名过滤");
+            ui.add_sized(
+                [ui.available_width(), 34.0],
                 egui::TextEdit::singleline(&mut self.extensions)
                     .hint_text("jpg,png,txt")
-                    .desired_width(f32::INFINITY),
+                    .margin(egui::Margin::symmetric(10, 8)),
             );
 
-            ui.add_space(8.0);
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.execute, "执行重命名");
-                ui.add_space(12.0);
+                ui.add_space(20.0);
                 ui.checkbox(&mut self.recursive, "包含子目录");
             });
 
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("高级参数").color(colors::TEXT_SECONDARY));
+            theme::section_label(ui, "高级参数");
             ui.horizontal(|ui| {
                 let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
                 ui.vertical(|ui| {
                     ui.set_width(half);
-                    ui.label(egui::RichText::new("线程数").color(colors::TEXT_SECONDARY));
-                    ui.add(
+                    ui.label(egui::RichText::new("线程数").size(12.0).color(colors::TEXT_SECONDARY));
+                    ui.add_sized(
+                        [half, 34.0],
                         egui::TextEdit::singleline(&mut self.threads)
                             .hint_text("留空=自动")
-                            .desired_width(f32::INFINITY),
+                            .margin(egui::Margin::symmetric(10, 8)),
                     );
                 });
                 ui.vertical(|ui| {
                     ui.set_width(half);
-                    ui.label(egui::RichText::new("批大小").color(colors::TEXT_SECONDARY));
-                    ui.add(
+                    ui.label(egui::RichText::new("批大小").size(12.0).color(colors::TEXT_SECONDARY));
+                    ui.add_sized(
+                        [half, 34.0],
                         egui::TextEdit::singleline(&mut self.batch_size)
                             .hint_text("留空=自动")
-                            .desired_width(f32::INFINITY),
+                            .margin(egui::Margin::symmetric(10, 8)),
                     );
                 });
             });
 
-            ui.add_space(12.0);
+            ui.add_space(20.0);
+            ui.separator();
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
                 if theme::action_button(
                     ui,
                     "运行",
                     colors::BTN_SUCCESS,
-                    colors::BG,
+                    colors::BTN_SUCCESS_HOVER,
+                    egui::Color32::WHITE,
                     !self.is_running,
                 )
                 .clicked()
@@ -369,7 +372,8 @@ impl App {
                     ui,
                     "停止",
                     colors::BTN_DANGER,
-                    colors::TEXT,
+                    colors::BTN_DANGER_HOVER,
+                    egui::Color32::WHITE,
                     self.is_running,
                 )
                 .clicked()
@@ -380,6 +384,7 @@ impl App {
                     ui,
                     "清空",
                     colors::BTN_SECONDARY,
+                    colors::BTN_SECONDARY_HOVER,
                     colors::TEXT,
                     true,
                 )
@@ -394,30 +399,40 @@ impl App {
 
     fn view_output(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let title = if self.total_lines > 0 {
-                format!("输出 ({} 行)", self.total_lines)
-            } else {
-                "输出".to_string()
-            };
-            ui.label(
-                egui::RichText::new(title)
-                    .size(16.0)
-                    .color(colors::ACCENT)
-                    .strong(),
-            );
-            if self.log_path.is_some() && !self.is_running {
-                let btn = egui::Button::new(
-                    egui::RichText::new("加载完整日志").size(12.0).color(colors::TEXT),
-                )
-                .fill(colors::ACCENT)
-                .corner_radius(4);
-                if ui.add(btn).clicked() {
-                    self.load_full_log();
-                }
+            theme::heading(ui, "输出");
+            if self.total_lines > 0 {
+                ui.label(
+                    egui::RichText::new(format!("{} 行", self.total_lines))
+                        .size(12.0)
+                        .color(colors::TEXT_SECONDARY),
+                );
             }
-        });
 
-        theme::card_frame().show(ui, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.log_path.is_some() && !self.is_running {
+                    let btn = egui::Button::new(
+                        egui::RichText::new("加载完整日志").size(12.0).color(egui::Color32::WHITE),
+                    )
+                    .fill(colors::ACCENT)
+                    .corner_radius(6);
+                    if ui.add(btn).clicked() {
+                        self.load_full_log();
+                    }
+                }
+                let (dot, text) = if self.is_running {
+                    (colors::BTN_SUCCESS, "运行中")
+                } else {
+                    (colors::TEXT_DISABLED, "就绪")
+                };
+                ui.label(egui::RichText::new(text).size(12.0).color(colors::TEXT_SECONDARY));
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 4.0, dot);
+            });
+        });
+        ui.add_space(4.0);
+
+        let frame = theme::card_frame().fill(colors::INPUT_BG);
+        frame.show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.spacing_mut().item_spacing.y = 2.0;
             let row_height = ui.text_style_height(&egui::TextStyle::Monospace);

@@ -269,62 +269,121 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn view_settings(app: &App) -> Element<'_, Message> {
     let dir_row = row![
-        text_input("例如：D:\\Downloads", &app.directory).on_input(Message::DirectoryChanged).width(Length::Fill),
-        button("选择...").on_press(Message::BrowseFolder).style(btn_sec).height(36),
+        text_input("例如：D:\\Downloads", &app.directory).on_input(Message::DirectoryChanged)
+            .style(inp).padding(9).size(14).width(Length::Fill),
+        button(text("选择...").size(14)).on_press(Message::BrowseFolder).style(btn_sec).padding([9,16]),
     ].spacing(8).align_y(iced::Alignment::Center);
 
     let ab: Vec<Element<'_,Message>> = ALG.iter().enumerate()
-        .map(|(i,n)| button(*n).on_press(Message::AlgorithmChanged(i))
-            .style(if i==app.algorithm_index{btn_acc}else{btn_tog}).height(32).into()).collect();
+        .map(|(i,n)| button(text(*n).size(14)).on_press(Message::AlgorithmChanged(i)).padding([7,14])
+            .style(if i==app.algorithm_index{btn_acc}else{btn_tog}).into()).collect();
     let mb: Vec<Element<'_,Message>> = MOD.iter().enumerate()
-        .map(|(i,(_,l))| button(*l).on_press(Message::ModeChanged(i))
-            .style(if i==app.mode_index{btn_acc}else{btn_tog}).height(32).into()).collect();
+        .map(|(i,(_,l))| button(text(*l).size(14)).on_press(Message::ModeChanged(i)).padding([7,14])
+            .style(if i==app.mode_index{btn_acc}else{btn_tog}).into()).collect();
 
-    let adv = column![lbl("高级参数"),row![
-        column![lbl("线程数"),text_input("留空=自动",&app.threads).on_input(Message::ThreadsChanged)].spacing(4).width(Length::Fill),
-        column![lbl("批大小"),text_input("留空=自动",&app.batch_size).on_input(Message::BatchSizeChanged)].spacing(4).width(Length::Fill),
+    let adv = column![section("高级参数"),row![
+        column![sublbl("线程数"),text_input("留空=自动",&app.threads).on_input(Message::ThreadsChanged).style(inp).padding(9).size(14)].spacing(4).width(Length::Fill),
+        column![sublbl("批大小"),text_input("留空=自动",&app.batch_size).on_input(Message::BatchSizeChanged).style(inp).padding(9).size(14)].spacing(4).width(Length::Fill),
     ].spacing(12)].spacing(4);
 
-    let run = if app.is_running{button("运行").style(btn_dis).height(36)}else{button("运行").on_press(Message::Run).style(btn_suc).height(36)};
+    let run = if app.is_running{button(text("运行").size(14)).style(btn_dis).padding([9,20])}
+              else{button(text("运行").size(14)).on_press(Message::Run).style(btn_suc).padding([9,20])};
 
     let card = column![
-        column![lbl("目录路径"),dir_row,hint("请输入本机磁盘中的文件夹路径，或使用\"选择...\"打开文件夹对话框")].spacing(4),
-        column![lbl("算法"),row(ab).spacing(4)].spacing(4),
-        column![lbl("模式"),row(mb).spacing(4)].spacing(4),
-        column![lbl("扩展名过滤"),text_input("jpg,png,txt",&app.extensions).on_input(Message::ExtensionsChanged)].spacing(4),
-        row![row![checkbox::Checkbox::new(app.execute).on_toggle(Message::ToggleExecute),lbl("执行重命名")].spacing(6).align_y(iced::Alignment::Center),
-             row![checkbox::Checkbox::new(app.recursive).on_toggle(Message::ToggleRecursive),lbl("包含子目录")].spacing(6).align_y(iced::Alignment::Center)].spacing(20),
+        column![section("目录路径"),dir_row,hint("请输入本机磁盘中的文件夹路径，或使用\"选择...\"打开文件夹对话框")].spacing(6),
+        column![section("算法"),row(ab).spacing(6)].spacing(4),
+        column![section("模式"),row(mb).spacing(6)].spacing(4),
+        column![section("扩展名过滤"),text_input("jpg,png,txt",&app.extensions).on_input(Message::ExtensionsChanged).style(inp).padding(9).size(14)].spacing(6),
+        row![row![checkbox::Checkbox::new(app.execute).on_toggle(Message::ToggleExecute).style(chk),lbl("执行重命名")].spacing(8).align_y(iced::Alignment::Center),
+             row![checkbox::Checkbox::new(app.recursive).on_toggle(Message::ToggleRecursive).style(chk),lbl("包含子目录")].spacing(8).align_y(iced::Alignment::Center)].spacing(24),
         adv,
-        row![run,button("停止").on_press(Message::Stop).style(btn_dan).height(36),button("清空").on_press(Message::ClearOutput).style(btn_sec).height(36)].spacing(12),
-    ].spacing(16).padding(24);
+        divider(),
+        row![run,button(text("停止").size(14)).on_press(Message::Stop).style(btn_dan).padding([9,20]),button(text("清空").size(14)).on_press(Message::ClearOutput).style(btn_sec).padding([9,20])].spacing(10),
+    ].spacing(14).padding(18);
 
-    column![row![text("设置").size(16).color(colors::ACCENT)],container(card).width(Length::Fill).style(fcard)].spacing(8).width(Length::Fill).into()
+    column![heading("设置"),container(card).width(Length::Fill).style(fcard)].spacing(6).width(Length::Fill).into()
 }
 
 fn view_output(app: &App) -> Element<'_, Message> {
     let content = text(&app.display_cache).size(13).color(colors::TEXT);
     let scroll = scrollable(content).height(Length::Fill).width(Length::Fill).anchor_bottom();
-    let card = container(scroll).padding(16).width(Length::Fill).height(Length::Fill).style(fcard);
+    let card = container(scroll).padding(16).width(Length::Fill).height(Length::Fill).style(fcard_dark);
 
-    let status = if app.total_lines > 0 { format!("输出 ({} 行)", app.total_lines) } else { "输出".into() };
-    let load_btn = if app.log_path.is_some() && !app.is_running {
-        row![button("加载完整日志").on_press(Message::LoadFullLog).style(btn_acc).height(28)]
-    } else { row![] };
+    let (dot_color, status_text) = if app.is_running { (colors::BTN_SUCCESS, "运行中") } else { (colors::TEXT_DISABLED, "就绪") };
+    let count: Element<'_,Message> = if app.total_lines > 0 {
+        text(format!("{} 行", app.total_lines)).size(12).color(colors::TEXT_SECONDARY).into()
+    } else { text("").into() };
+    let load_btn: Element<'_,Message> = if app.log_path.is_some() && !app.is_running {
+        button(text("加载完整日志").size(12)).on_press(Message::LoadFullLog).style(btn_acc).padding([5,12]).into()
+    } else { text("").into() };
 
-    column![
-        row![text(status).size(16).color(colors::ACCENT), load_btn].spacing(8).align_y(iced::Alignment::Center),
-        card
-    ].spacing(8).width(Length::Fill).height(Length::Fill).into()
+    let header = row![
+        heading("输出"),
+        count,
+        iced::widget::Space::new().width(Length::Fill),
+        dot(dot_color),
+        text(status_text).size(12).color(colors::TEXT_SECONDARY),
+        load_btn,
+    ].spacing(8).align_y(iced::Alignment::Center);
+
+    column![header, card].spacing(6).width(Length::Fill).height(Length::Fill).into()
+}
+
+// ── Reusable pieces ──────────────────────────────────────────────────────────
+
+fn heading<'a>(t: &'a str) -> Element<'a, Message> {
+    row![
+        container(text("")).width(4).height(20).style(|_| container::Style{background:Some(colors::ACCENT.into()),border:iced::Border::default().rounded(2),..Default::default()}),
+        text(t).size(18).color(colors::TEXT),
+    ].spacing(8).align_y(iced::Alignment::Center).into()
+}
+
+fn dot<'a>(color: Color) -> Element<'a, Message> {
+    container(text("")).width(8).height(8)
+        .style(move |_| container::Style{background:Some(color.into()),border:iced::Border::default().rounded(4),..Default::default()}).into()
+}
+
+fn divider<'a>() -> Element<'a, Message> {
+    container(text("")).width(Length::Fill).height(1)
+        .style(|_| container::Style{background:Some(colors::BORDER.into()),..Default::default()}).into()
 }
 
 // ── Styles ──────────────────────────────────────────────────────────────────
 
 fn lbl(s:&str)->Element<'_,Message>{text(s).size(14).color(colors::TEXT_SECONDARY).into()}
+fn sublbl(s:&str)->Element<'_,Message>{text(s).size(12).color(colors::TEXT_SECONDARY).into()}
+fn section(s:&str)->Element<'_,Message>{text(s).size(13).color(colors::TEXT_SECONDARY).into()}
 fn hint(s:&str)->Element<'_,Message>{text(s).size(12).color(colors::TEXT_DISABLED).into()}
-fn fcard(_:&Theme)->container::Style{container::Style{background:Some(colors::CARD.into()),border:iced::Border{width:1.0,color:colors::BORDER,radius:8.0.into()},..Default::default()}}
-fn btn_suc(_:&Theme,s:button::Status)->button::Style{match s{button::Status::Active|button::Status::Hovered=>button::Style{background:Some(colors::BTN_SUCCESS.into()),text_color:colors::BG,border:iced::Border::default().rounded(4),..Default::default()},_=>button::Style::default()}}
-fn btn_dan(_:&Theme,s:button::Status)->button::Style{match s{button::Status::Active|button::Status::Hovered=>button::Style{background:Some(colors::BTN_DANGER.into()),text_color:colors::TEXT,border:iced::Border::default().rounded(4),..Default::default()},_=>button::Style::default()}}
-fn btn_sec(_:&Theme,s:button::Status)->button::Style{match s{button::Status::Active|button::Status::Hovered=>button::Style{background:Some(colors::BTN_SECONDARY.into()),text_color:colors::TEXT,border:iced::Border{width:1.0,color:colors::BORDER,radius:4.0.into()},..Default::default()},_=>button::Style::default()}}
-fn btn_acc(_:&Theme,s:button::Status)->button::Style{match s{button::Status::Active|button::Status::Hovered=>button::Style{background:Some(colors::ACCENT.into()),text_color:colors::TEXT,border:iced::Border::default().rounded(4),..Default::default()},_=>button::Style::default()}}
-fn btn_tog(_:&Theme,s:button::Status)->button::Style{match s{button::Status::Active=>button::Style{background:Some(colors::ELEVATED.into()),text_color:colors::TEXT_SECONDARY,border:iced::Border{width:1.0,color:colors::BORDER,radius:4.0.into()},..Default::default()},button::Status::Hovered=>button::Style{background:Some(colors::SURFACE.into()),text_color:colors::TEXT,border:iced::Border{width:1.0,color:colors::BORDER_SUBTLE,radius:4.0.into()},..Default::default()},_=>button::Style::default()}}
-fn btn_dis(_:&Theme,_:button::Status)->button::Style{button::Style{background:Some(Color::from_rgba8(0,120,212,0.5).into()),text_color:Color::from_rgba8(255,255,255,0.5),border:iced::Border::default().rounded(4),..Default::default()}}
+
+fn fcard(_:&Theme)->container::Style{container::Style{background:Some(colors::CARD.into()),border:iced::Border{width:1.0,color:colors::BORDER,radius:10.0.into()},..Default::default()}}
+fn fcard_dark(_:&Theme)->container::Style{container::Style{background:Some(colors::INPUT_BG.into()),border:iced::Border{width:1.0,color:colors::BORDER,radius:10.0.into()},..Default::default()}}
+
+fn inp(_:&Theme, status: text_input::Status)->text_input::Style{
+    let border_color = match status { text_input::Status::Focused { .. } => colors::ACCENT, _ => colors::BORDER };
+    text_input::Style{
+        background: colors::INPUT_BG.into(),
+        border: iced::Border{width:1.0,color:border_color,radius:6.0.into()},
+        icon: colors::TEXT_SECONDARY,
+        placeholder: colors::TEXT_DISABLED,
+        value: colors::TEXT,
+        selection: colors::ACCENT,
+    }
+}
+
+fn chk(_:&Theme, status: checkbox::Status)->checkbox::Style{
+    let checked = matches!(status, checkbox::Status::Active{is_checked:true}|checkbox::Status::Hovered{is_checked:true});
+    checkbox::Style{
+        background: if checked {colors::ACCENT.into()} else {colors::INPUT_BG.into()},
+        icon_color: colors::TEXT,
+        border: iced::Border{width:1.0,color:if checked{colors::ACCENT}else{colors::BORDER_SUBTLE},radius:4.0.into()},
+        text_color: Some(colors::TEXT),
+    }
+}
+
+fn btn_suc(_:&Theme,s:button::Status)->button::Style{let bg=match s{button::Status::Hovered|button::Status::Pressed=>colors::BTN_SUCCESS_HOVER,_=>colors::BTN_SUCCESS};button::Style{background:Some(bg.into()),text_color:Color::WHITE,border:iced::Border::default().rounded(6),..Default::default()}}
+fn btn_dan(_:&Theme,s:button::Status)->button::Style{let bg=match s{button::Status::Hovered|button::Status::Pressed=>colors::BTN_DANGER_HOVER,_=>colors::BTN_DANGER};button::Style{background:Some(bg.into()),text_color:Color::WHITE,border:iced::Border::default().rounded(6),..Default::default()}}
+fn btn_sec(_:&Theme,s:button::Status)->button::Style{let bg=match s{button::Status::Hovered|button::Status::Pressed=>colors::BTN_SECONDARY_HOVER,_=>colors::BTN_SECONDARY};button::Style{background:Some(bg.into()),text_color:colors::TEXT,border:iced::Border{width:1.0,color:colors::BORDER,radius:6.0.into()},..Default::default()}}
+fn btn_acc(_:&Theme,_s:button::Status)->button::Style{button::Style{background:Some(colors::ACCENT.into()),text_color:Color::WHITE,border:iced::Border::default().rounded(6),..Default::default()}}
+fn btn_tog(_:&Theme,s:button::Status)->button::Style{match s{button::Status::Hovered=>button::Style{background:Some(colors::SURFACE.into()),text_color:colors::TEXT,border:iced::Border{width:1.0,color:colors::BORDER_SUBTLE,radius:6.0.into()},..Default::default()},_=>button::Style{background:Some(colors::ELEVATED.into()),text_color:colors::TEXT_SECONDARY,border:iced::Border{width:1.0,color:colors::BORDER,radius:6.0.into()},..Default::default()}}}
+fn btn_dis(_:&Theme,_:button::Status)->button::Style{button::Style{background:Some(colors::BTN_SUCCESS.scale_alpha(0.4).into()),text_color:Color::from_rgba(1.0,1.0,1.0,0.5),border:iced::Border::default().rounded(6),..Default::default()}}
+
