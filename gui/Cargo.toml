@@ -8,12 +8,17 @@ name = "FileRenamer"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14", features = ["tokio", "image"] }
+eframe = "0.35"
+image = { version = "0.25", default-features = false, features = ["png"] }
 file-renamer-lib = { path = "../rust" }
-tokio = { version = "1", features = ["full"] }
 num_cpus = "1"
 rfd = "0.15"
 crossbeam-channel = "0.5"
 
 [build-dependencies]
 winres = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
