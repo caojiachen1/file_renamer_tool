@@ -37,7 +37,7 @@ impl ProgressReporter for ChannelReporter {
 }
 
 pub struct App {
-    maximize_requested: bool,
+    maximize_pending: bool,
     directory: String,
     algorithm_index: usize,
     mode_index: usize,
@@ -60,7 +60,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
         Self {
-            maximize_requested: false,
+            maximize_pending: true,
             directory: String::new(),
             algorithm_index: 0,
             mode_index: 0,
@@ -456,17 +456,20 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.maximize_requested {
-            self.maximize_requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-        }
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_folder();
         self.drain_output();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        // 最大化必须等窗口画好并显示之后再发:`ui()` 只在可见时被调用,而 logic() 在隐藏的首帧就跑,
+        // 那时发命令会让 winit 走 ShowWindow(SW_MAXIMIZE),把还没绘制过的窗口直接掀出来变成黑框。
+        if self.maximize_pending {
+            self.maximize_pending = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(colors::BG).inner_margin(16))
