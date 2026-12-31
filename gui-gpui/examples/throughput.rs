@@ -6,7 +6,7 @@ fn main() {
     let root = args.next().expect("expected directory").into();
     let threads = args
         .next()
-        .map_or_else(auto_threads, |a| a.to_str().unwrap().parse().unwrap());
+        .map_or(0, |a| a.to_str().unwrap().parse().unwrap());
     let mode = match args.next().as_deref().and_then(|v| v.to_str()) {
         None | Some("auto") => ReadMode::Auto,
         Some("steady") => ReadMode::Steady,
@@ -28,6 +28,7 @@ fn main() {
         {
             let r = job.report.lock().unwrap();
             if let Some(elapsed) = r.finished {
+                let threads = job.workers.load(std::sync::atomic::Ordering::Relaxed);
                 let n = r.completed;
                 println!(
                     "mode={mode:?} threads={threads} count={n} bytes={} errors={} scan_ms={:.1} first_ms={:.1} ms={:.1} files/s={:.0} MiB/s={:.1}",

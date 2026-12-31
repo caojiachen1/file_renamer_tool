@@ -114,7 +114,6 @@ struct Stats {
 
 struct Renamer {
     config: Settings,
-    automatic: bool,
     focus: FocusHandle,
     job: Option<Arc<Job>>,
     stats: Stats,
@@ -156,10 +155,9 @@ impl Renamer {
                 algorithm: Algorithm::Md5,
                 recursive: false,
                 extensions: IMAGES.into(),
-                threads: auto_threads(),
+                threads: 0,
                 mode: ReadMode::Auto,
             },
-            automatic: true,
             focus,
             job: None,
             stats: Stats::default(),
@@ -182,6 +180,16 @@ impl Renamer {
 
     fn busy(&self) -> bool {
         self.job.is_some() && !self.stats.done
+    }
+    fn thread_count(&self) -> usize {
+        if self.config.threads != 0 {
+            return self.config.threads;
+        }
+        self.job
+            .as_ref()
+            .map(|job| job.workers.load(Relaxed))
+            .filter(|&n| n > 0)
+            .unwrap_or_else(auto_threads)
     }
     fn applying(&self) -> bool {
         self.job.as_ref().is_some_and(|j| j.applying)
@@ -477,13 +485,12 @@ impl Renamer {
                 })
             }
             Threads(n) => {
-                self.automatic = n == 0;
-                self.reset();
-                self.config.threads = if self.automatic {
-                    auto_threads()
+                self.config.threads = if n == 0 {
+                    0
                 } else {
-                    (self.config.threads as i32 + n).clamp(1, 64) as usize
+                    (self.thread_count() as i32 + n).clamp(1, 64) as usize
                 };
+                self.reset();
             }
             Filter(filter) => self.select_filter(filter),
             Select(i) => {

@@ -14,6 +14,7 @@ Build with Rust (MSVC), Visual Studio C++ build tools and a Windows SDK with `fx
 Choose a folder with **Ctrl+O**, drop it onto the window, or paste a path with **Ctrl+V**. Each starts a read-only preview. Passing a directory on the command line fills the path without starting the scan. Press **F5** to rescan after changing settings. The default scans common image extensions in the selected directory. Enable **子目录** for recursion. Directory entries marked as reparse points are skipped.
 
 - Click the read mode to cycle through **自动读取** (default), **稳速读取** and **缓存读取**. Auto budgets buffered reads using 80% of available physical memory at scan start. This is a routing estimate, with no memory reservation. Files of at least 64 KiB that exceed the remaining budget use aligned direct reads. Steady uses direct reads from 64 KiB onward. Cached uses the Windows file cache throughout. Direct reads fall back to buffered I/O if necessary. Every preview still reads and hashes each matching file in full.
+- Automatic preview concurrency starts at up to four workers to reduce contention when opening many tiny files. A matching file of at least 64 KiB during the first queue window raises the pool to the CPU-based limit. The thread button shows the limit before scanning and the actual pool size during and after a preview. Use **−** or **+** to set a fixed count and click the count to restore automatic selection. Rename execution retains its own limit of 32 workers.
 - The engine starts hashing while reading directory entries, distributes work across threads and mixes queued files instead of sorting by size. The UI draws only visible rows and refreshes counters in batches. The preview and collision index use memory proportional to the file count. File names and digests are not written to a log.
 - Select a row to inspect its path and copy the proposed name with **Ctrl+C**. Use **Home** and **End** to jump through the list. Select **冲突与失败** to review problems after the scan.
 - Right-click a row to open the file, reveal it in Explorer, or copy the original name, target name, digest or current path. Successful renames use the new path. Right-click the empty list area to choose a folder or rescan. Press **Esc** to dismiss the menu.
@@ -22,7 +23,10 @@ Choose a folder with **Ctrl+O**, drop it onto the window, or paste a path with *
 
 ### Aggregate-only benchmark
 
+Omit the thread count or use `0` for automatic concurrency. A positive count fixes the pool size (up to 64). The output reports the final worker count.
+
 ```powershell
+.\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages'
 .\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages' 24
 .\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages' 24 steady
 .\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages' 24 cached

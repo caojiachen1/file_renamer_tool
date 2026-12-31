@@ -171,6 +171,43 @@ fn cancellation_joins_workers_and_blocks_execution() {
 }
 
 #[test]
+fn automatic_pool_expands_only_for_matching_large_files_and_preserves_manual_limit() {
+    let d = tempdir().unwrap();
+    fs::write(d.path().join("small.jpg"), vec![0; 65535]).unwrap();
+    fs::write(d.path().join("ignored.txt"), vec![1; 65536]).unwrap();
+    let mut o = options(d.path());
+    o.threads = 0;
+    let small = wait(Job::preview(o.clone(), false));
+    assert_eq!(small.workers.load(Ordering::Relaxed), auto_threads().min(4));
+    assert_eq!(small.report.lock().unwrap().completed, 1);
+    fs::write(d.path().join("large.jpg"), vec![2; 65536]).unwrap();
+    let mixed = wait(Job::preview(o.clone(), false));
+    assert_eq!(mixed.workers.load(Ordering::Relaxed), auto_threads());
+    assert_eq!(mixed.report.lock().unwrap().ready, 2);
+    o.threads = 2;
+    let fixed = wait(Job::preview(o, false));
+    assert_eq!(fixed.workers.load(Ordering::Relaxed), 2);
+    let applied = wait(mixed.apply().unwrap());
+    assert_eq!(applied.workers.load(Ordering::Relaxed), auto_threads());
+    assert_eq!(applied.report.lock().unwrap().renamed, 2);
+}
+
+#[test]
+fn automatic_pool_cancels_without_expanding() {
+    let d = tempdir().unwrap();
+    for i in 0..256 {
+        fs::write(d.path().join(format!("{i}.png")), [0; 512]).unwrap();
+    }
+    let mut o = options(d.path());
+    o.threads = 0;
+    let j = Job::preview(o, false);
+    j.cancel.store(true, Ordering::Relaxed);
+    let j = wait(j);
+    assert!(j.report.lock().unwrap().cancelled);
+    assert!(j.apply().is_none());
+}
+
+#[test]
 fn invalid_directory_reports_error() {
     let dir = tempdir().unwrap();
     let j = wait(Job::preview(options(&dir.path().join("missing")), false));

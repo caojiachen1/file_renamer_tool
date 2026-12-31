@@ -45,6 +45,7 @@ pub struct Settings {
     pub algorithm: Algorithm,
     pub recursive: bool,
     pub extensions: String,
+    /// Zero selects adaptive preview concurrency. Positive values are fixed.
     pub threads: usize,
     pub mode: ReadMode,
 }
@@ -149,6 +150,7 @@ pub struct Report {
 pub struct Job {
     pub report: Mutex<Report>,
     pub discovered: AtomicUsize,
+    pub workers: AtomicUsize,
     pub cancel: AtomicBool,
     pub start: Instant,
     pub applying: bool,
@@ -167,6 +169,7 @@ impl Job {
             settings,
             report: Mutex::new(report),
             discovered: AtomicUsize::new(count),
+            workers: AtomicUsize::new(0),
             cancel: AtomicBool::new(false),
             start: Instant::now(),
             applying,
@@ -189,7 +192,14 @@ impl Job {
         let (tasks, input) = bounded::<(PathBuf, u64, bool)>(4096);
         let (output, results) = bounded::<Row>(2048);
         thread::scope(|scope| {
-            for _ in 0..self.settings.threads.clamp(1, 64) {
+            let adaptive = self.settings.threads == 0;
+            let limit = if adaptive {
+                auto_threads()
+            } else {
+                self.settings.threads.min(64)
+            };
+            let initial = if adaptive { limit.min(4) } else { limit };
+            let spawn_worker = move || {
                 let input = input.clone();
                 let output = output.clone();
                 scope.spawn(move || {
@@ -270,10 +280,20 @@ impl Job {
                         }
                     }
                 });
+            };
+            self.workers.store(initial, Relaxed);
+            for _ in 0..initial {
+                spawn_worker();
             }
-            drop(input);
-            drop(output);
-            scope.spawn(move || self.enumerate(tasks));
+            scope.spawn(move || {
+                let expand = (initial < limit).then_some(move || {
+                    for _ in initial..limit {
+                        spawn_worker();
+                    }
+                    self.workers.store(limit, Relaxed);
+                });
+                self.enumerate(tasks, expand)
+            });
             // Consume in completion order. No per-file string logs or head-of-line wait.
             let mut names = HashMap::new();
             let mut occupied = HashSet::new();
@@ -335,7 +355,7 @@ impl Job {
         });
     }
 
-    fn enumerate(&self, tasks: Sender<(PathBuf, u64, bool)>) {
+    fn enumerate(&self, tasks: Sender<(PathBuf, u64, bool)>, mut expand: Option<impl FnOnce()>) {
         let extensions: HashSet<_> = self
             .settings
             .extensions
@@ -402,6 +422,9 @@ impl Job {
                 } else {
                     window.push(task);
                     if window.len() == 262144 {
+                        // Freeze the pool size before the first blocking drain.
+                        // The deferred spawner owns a spare input receiver.
+                        drop(expand.take());
                         rng.shuffle(&mut window);
                         for task in window.drain(..131072) {
                             if tasks.send(task).is_err() {
@@ -409,6 +432,13 @@ impl Job {
                             }
                         }
                     }
+                }
+                // Small NTFS files can spend more time contending over opens
+                // than hashing. Feed the first workers before growing the pool.
+                if meta.len() >= 64 * 1024
+                    && let Some(start) = expand.take()
+                {
+                    start();
                 }
             }
         }
@@ -418,6 +448,9 @@ impl Job {
             report.enumeration_errors = errors;
             report.links = links;
         }
+        // Release the spare receiver before a blocking send so a cancelled
+        // scan can disconnect the task queue as soon as its workers stop.
+        drop(expand);
         rng.shuffle(&mut window);
         for task in window {
             if tasks.send(task).is_err() {
@@ -457,7 +490,12 @@ impl Job {
     fn execute(&self) {
         let next = AtomicUsize::new(0);
         thread::scope(|scope| {
-            for _ in 0..self.settings.threads.clamp(1, 32) {
+            let workers = match self.settings.threads {
+                0 => auto_threads(),
+                n => n.min(32),
+            };
+            self.workers.store(workers, Relaxed);
+            for _ in 0..workers {
                 scope.spawn(|| {
                     let mut scratch = vec![0; 256 * 1024];
                     loop {

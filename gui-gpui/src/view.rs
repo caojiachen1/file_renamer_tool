@@ -402,8 +402,12 @@ impl Renamer {
                     "threads",
                     format!(
                         "{}{} 线程",
-                        if self.automatic { "自动 · " } else { "" },
-                        self.config.threads
+                        if self.config.threads == 0 {
+                            "自动 · "
+                        } else {
+                            ""
+                        },
+                        self.thread_count()
                     ),
                     Command::Threads(0),
                     false,
