@@ -1,6 +1,31 @@
 # File Renamer Tool
 
-A batch file renaming tool that uses hash algorithms (MD5, SHA1, SHA256, SHA512, CRC32, BLAKE2B) to rename files. Available as CLI tools (C++ and Rust), a Tauri desktop application, and an iced native GUI.
+A batch file renaming tool that uses hash algorithms (MD5, SHA1, SHA256, SHA512, CRC32, BLAKE2B) to rename files. Available as CLI tools (C++ and Rust), a Tauri desktop application, and GPUI, egui and iced native GUIs.
+
+## GPUI desktop edition for Windows
+
+Build with Rust (MSVC), Visual Studio C++ build tools and a Windows SDK with `fxc.exe`. The script detects the SDK installation, including installations outside the system drive. Set `GPUI_FXC_PATH` to override detection.
+
+```powershell
+.\gui-gpui\build.ps1 -Test -Benchmark
+.\gui-gpui\target\release\FileRenamer.exe
+```
+
+Choose a folder with **Ctrl+O**, drop it onto the window, or paste a path with **Ctrl+V**. Each starts a read-only preview. Passing a directory on the command line fills the path without starting the scan. Press **F5** to rescan after changing settings. The default scans common image extensions in the selected directory. Enable **子目录** for recursion. Directory entries marked as reparse points are skipped.
+
+- **稳速读取** uses aligned uncached reads for files of at least 64 KiB, with a buffered fallback. **缓存读取** uses the system cache. Try it for repeat scans or smaller working sets.
+- The engine starts hashing while reading directory entries, distributes work across threads and mixes queued files instead of sorting by size. The UI draws only visible rows and refreshes counters in batches. The preview and collision index use memory proportional to the file count. File names and digests are not written to a log.
+- Select a row to inspect its path and copy the proposed name with **Ctrl+C**. Use **Home** and **End** to jump through the list. Select **冲突与失败** to review problems after the scan.
+- **执行重命名** requires a completed preview and confirmation. Duplicate targets are skipped. The app verifies the digest again on the open file handle and renames without replacing an existing file. **Esc** stops work. Completed renames remain in place and there is no automatic undo.
+
+### Aggregate-only benchmark
+
+```powershell
+.\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages' 24
+.\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages' 24 cached
+```
+
+Both commands run a recursive MD5 preview without opening the GUI. They print totals, first result and enumeration timings, and throughput over five equal-count groups. Enumeration overlaps hashing. The measured duration excludes GUI startup and rename execution. Compare repeated runs on the same files with similar background disk activity. An initial burst from the OS cache can raise the average while increasing variation between groups.
 
 ## Project Structure
 
@@ -14,7 +39,9 @@ FileRenamerTool/
 │   ├── Cargo.toml
 │   ├── build.bat
 │   └── src/
-├── gui/                    # iced native GUI (Fluent Design)
+├── gui-gpui/               # GPUI desktop application and parallel preview engine
+├── gui-iced/               # iced native GUI
+├── gui/                    # egui native GUI
 │   ├── Cargo.toml
 │   └── src/
 ├── src-tauri/              # Tauri desktop application
@@ -96,9 +123,9 @@ file_renamer.exe C:\MyFiles -e -x txt -t 8
 file_renamer.exe C:\MyFiles -e -y
 ```
 
-## iced Native GUI
+## Legacy egui Native GUI
 
-A native desktop application built with iced, featuring a Fluent Design dark theme.
+A native desktop application built with egui, featuring a Fluent Design dark theme.
 
 **Features:**
 - Native GPU-accelerated rendering

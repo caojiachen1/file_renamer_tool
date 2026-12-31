@@ -271,3 +271,43 @@ pub struct FileHashResult {
     pub error: String,
     pub needs_rename: bool,
 }
+
+/// Hash an already-open file without reopening it or allocating a buffer per file.
+/// The caller owns the scratch space and may interrupt long reads between chunks.
+pub fn hash_reader(
+    mut reader: impl Read,
+    algo: Algorithm,
+    scratch: &mut [u8],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind};
+    use std::sync::atomic::Ordering;
+    if scratch.is_empty() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    macro_rules! stream {
+        ($init:expr, $encode:expr) => {{
+            let mut hasher = $init;
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Error::from(ErrorKind::Interrupted));
+                }
+                match reader.read(scratch) {
+                    Ok(0) => break,
+                    Ok(n) => hasher.update(&scratch[..n]),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok($encode(hasher.finalize()))
+        }};
+    }
+    match algo {
+        Algorithm::Md5 => stream!(Md5::new(), hex::encode),
+        Algorithm::Sha1 => stream!(Sha1::new(), hex::encode),
+        Algorithm::Sha256 => stream!(Sha256::new(), hex::encode),
+        Algorithm::Sha512 => stream!(Sha512::new(), hex::encode),
+        Algorithm::Crc32 => stream!(crc32fast::Hasher::new(), |v| format!("{v:08x}")),
+        Algorithm::Blake2b => stream!(Blake2b::<blake2::digest::consts::U32>::new(), hex::encode),
+    }
+}
