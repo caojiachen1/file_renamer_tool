@@ -1,4 +1,12 @@
 use super::*;
+use std::sync::LazyLock;
+
+static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../../gui/icon.png").to_vec(),
+    ))
+});
 
 const BG: u32 = 0x202020;
 const PANEL: u32 = 0x242424;
@@ -246,7 +254,7 @@ impl Renamer {
             .h(px(60.))
             .gap(px(9.))
             .flex_none()
-            .child(glyph("\u{e8ac}", 20., WHITE))
+            .child(img(APP_ICON.clone()).size(px(28.)).flex_none())
             .child(strong("文件重命名", 16.))
             .child(divider())
             .child(
