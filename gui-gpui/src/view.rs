@@ -333,12 +333,12 @@ impl Renamer {
                 btn(
                     cx,
                     "io",
-                    if self.config.direct {
-                        "稳速读取"
-                    } else {
-                        "缓存读取"
+                    match self.config.mode {
+                        ReadMode::Auto => "自动读取",
+                        ReadMode::Steady => "稳速读取",
+                        ReadMode::Cached => "缓存读取",
                     },
-                    Command::Direct,
+                    Command::CycleReadMode,
                     false,
                     can,
                 )
@@ -927,10 +927,13 @@ impl Render for Renamer {
             format!("已重命名 {} 个，未处理 {} 个", s.renamed, s.ready)
         } else if s.links > 0 {
             format!("已跳过 {} 个链接或重解析点", s.links)
-        } else if self.config.direct {
-            "稳速读取  ·  64 KiB 起优先直接读取".into()
         } else {
-            "缓存读取  ·  使用系统文件缓存".into()
+            match self.config.mode {
+                ReadMode::Auto => "自动读取  ·  根据可用内存混合使用缓存和直接读取",
+                ReadMode::Steady => "稳速读取  ·  64 KiB 起优先直接读取",
+                ReadMode::Cached => "缓存读取  ·  使用系统文件缓存",
+            }
+            .into()
         };
         let footer = row()
             .h(px(30.))

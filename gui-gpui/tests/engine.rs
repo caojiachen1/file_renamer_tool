@@ -14,7 +14,7 @@ fn options(root: &Path) -> Settings {
         threads: 4,
         recursive: true,
         extensions: IMAGES.to_string(),
-        direct: true,
+        mode: ReadMode::Steady,
     }
 }
 fn wait(job: Arc<Job>) -> Arc<Job> {
@@ -130,10 +130,10 @@ fn all_digests_and_unaligned_tail_match_reference() {
         Algorithm::Crc32,
         Algorithm::Blake2b,
     ] {
-        for direct in [true, false] {
+        for mode in [ReadMode::Auto, ReadMode::Steady, ReadMode::Cached] {
             let mut o = options(d.path());
             o.algorithm = algorithm;
-            o.direct = direct;
+            o.mode = mode;
             o.extensions = ".png".into();
             let j = wait(Job::preview(o, true));
             let r = j.report.lock().unwrap();

@@ -65,6 +65,7 @@ build/**/Release/
 build/
 *.md
 !README.md
+/skills/
 .*/
 
 *test*/

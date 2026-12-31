@@ -35,7 +35,7 @@ enum Command {
     Apply,
     Dismiss,
     Algorithm(Algorithm),
-    Direct,
+    CycleReadMode,
     Recursive,
     Pictures,
     AllFiles,
@@ -107,7 +107,7 @@ impl Renamer {
                 recursive: false,
                 extensions: IMAGES.into(),
                 threads: auto_threads(),
-                direct: true,
+                mode: ReadMode::Auto,
             },
             automatic: true,
             focus,
@@ -269,19 +269,31 @@ impl Renamer {
         match a {
             Browse => {
                 self.picking = true;
+                self.message.clear();
+                // Keep the native folder dialog on the foreground COM apartment,
+                // owned by this window. Worker threads can reject STA initialization.
+                let dialog = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("选择文件夹".into()),
+                });
                 cx.spawn(async move |this, cx| {
-                    let picked = cx
-                        .background_executor()
-                        .spawn(async {
-                            rfd::FileDialog::new()
-                                .set_title("选择要预览的文件夹")
-                                .pick_folder()
-                        })
-                        .await;
+                    let picked = dialog.await;
                     this.update(cx, |app, cx| {
                         app.picking = false;
-                        if let Some(path) = picked {
-                            app.choose(path, cx)
+                        match picked {
+                            Ok(Ok(Some(mut paths))) => {
+                                if let Some(path) = paths.pop() {
+                                    app.choose(path, cx)
+                                }
+                            }
+                            Ok(Ok(None)) => {}
+                            _ => {
+                                app.message =
+                                    "无法打开文件夹选择器，请拖入文件夹或按 Ctrl + V 粘贴路径"
+                                        .into()
+                            }
                         }
                         cx.notify();
                     })
@@ -331,8 +343,12 @@ impl Renamer {
                 self.config.recursive = !self.config.recursive;
                 self.reset();
             }
-            Direct => {
-                self.config.direct = !self.config.direct;
+            CycleReadMode => {
+                self.config.mode = match self.config.mode {
+                    ReadMode::Auto => ReadMode::Steady,
+                    ReadMode::Steady => ReadMode::Cached,
+                    ReadMode::Cached => ReadMode::Auto,
+                };
                 self.reset();
             }
             Pictures => {

@@ -46,7 +46,60 @@ pub struct Settings {
     pub recursive: bool,
     pub extensions: String,
     pub threads: usize,
-    pub direct: bool,
+    pub mode: ReadMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadMode {
+    #[default]
+    Auto,
+    Steady,
+    Cached,
+}
+
+impl ReadMode {
+    // This estimates a reusable working set. It never reserves or pins memory.
+    fn cache_budget(self) -> u64 {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        match self {
+            Self::Steady => 0,
+            Self::Cached => u64::MAX,
+            Self::Auto => {
+                let mut status = MEMORYSTATUSEX {
+                    dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: status has the required length and is writable for this call.
+                if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+                    return 0;
+                }
+                status.ullAvailPhys / 5 * 4
+            }
+        }
+    }
+}
+
+// Assign the cacheable subset before mixing the queue so repeated scans keep
+// roughly the same files in the system cache. Small reads stay buffered.
+fn use_direct(size: u64, remaining: &mut u64) -> bool {
+    if size >= 64 * 1024 && size > *remaining {
+        return true;
+    }
+    *remaining = remaining.saturating_sub(size);
+    false
+}
+
+#[test]
+fn mixed_reads_respect_budget_and_keep_small_files_buffered() {
+    let mut remaining = 128 * 1024;
+    assert!(use_direct(256 * 1024, &mut remaining));
+    assert!(!use_direct(64 * 1024, &mut remaining));
+    assert!(!use_direct(64 * 1024, &mut remaining));
+    assert!(use_direct(64 * 1024, &mut remaining));
+    assert!(!use_direct(63 * 1024, &mut remaining));
+    assert_eq!(remaining, 0);
+    assert_eq!(ReadMode::Steady.cache_budget(), 0);
+    assert_eq!(ReadMode::Cached.cache_budget(), u64::MAX);
 }
 
 pub fn auto_threads() -> usize {
@@ -133,7 +186,7 @@ impl Job {
     }
 
     fn scan(&self, measure: bool) {
-        let (tasks, input) = bounded::<(PathBuf, u64)>(4096);
+        let (tasks, input) = bounded::<(PathBuf, u64, bool)>(4096);
         let (output, results) = bounded::<Row>(2048);
         thread::scope(|scope| {
             for _ in 0..self.settings.threads.clamp(1, 64) {
@@ -143,7 +196,7 @@ impl Job {
                     let mut storage = vec![0u8; 1024 * 1024 + 4096];
                     let offset = storage.as_ptr().align_offset(4096);
                     let scratch = &mut storage[offset..offset + 1024 * 1024];
-                    while let Ok((path, size)) = input.recv() {
+                    while let Ok((path, size, direct)) = input.recv() {
                         if self.cancel.load(Relaxed) {
                             break;
                         }
@@ -175,7 +228,7 @@ impl Job {
                                     )
                                 })
                         };
-                        let hash = if self.settings.direct && size >= 64 * 1024 {
+                        let hash = if direct {
                             read(FILE_FLAG_NO_BUFFERING).or_else(|err| {
                                 if self.cancel.load(Relaxed) {
                                     Err(err)
@@ -282,7 +335,7 @@ impl Job {
         });
     }
 
-    fn enumerate(&self, tasks: Sender<(PathBuf, u64)>) {
+    fn enumerate(&self, tasks: Sender<(PathBuf, u64, bool)>) {
         let extensions: HashSet<_> = self
             .settings
             .extensions
@@ -295,6 +348,7 @@ impl Job {
         // Feed workers immediately, then mix bounded windows so that large folders
         // and large files don't pile up at the end of the queue.
         let mut window = Vec::with_capacity(4096);
+        let mut remaining = self.settings.mode.cache_budget();
         let mut rng = fastrand::Rng::with_seed(42);
         while let Some(dir) = pending.pop() {
             if self.cancel.load(Relaxed) {
@@ -340,7 +394,7 @@ impl Job {
                     continue;
                 }
                 self.discovered.fetch_add(1, Relaxed);
-                let task = (path, meta.len());
+                let task = (path, meta.len(), use_direct(meta.len(), &mut remaining));
                 if tasks.len() < 256 {
                     if tasks.send(task).is_err() {
                         return;

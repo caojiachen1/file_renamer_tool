@@ -7,6 +7,12 @@ fn main() {
     let threads = args
         .next()
         .map_or_else(auto_threads, |a| a.to_str().unwrap().parse().unwrap());
+    let mode = match args.next().as_deref().and_then(|v| v.to_str()) {
+        None | Some("auto") => ReadMode::Auto,
+        Some("steady") => ReadMode::Steady,
+        Some("cached") => ReadMode::Cached,
+        _ => panic!("expected auto, steady or cached"),
+    };
     let job = Job::preview(
         Settings {
             root,
@@ -14,7 +20,7 @@ fn main() {
             recursive: true,
             extensions: IMAGES.into(),
             threads,
-            direct: args.next().is_none_or(|v| v != "cached"),
+            mode,
         },
         true,
     );
@@ -24,7 +30,7 @@ fn main() {
             if let Some(elapsed) = r.finished {
                 let n = r.completed;
                 println!(
-                    "threads={threads} count={n} bytes={} errors={} scan_ms={:.1} first_ms={:.1} ms={:.1} files/s={:.0} MiB/s={:.1}",
+                    "mode={mode:?} threads={threads} count={n} bytes={} errors={} scan_ms={:.1} first_ms={:.1} ms={:.1} files/s={:.0} MiB/s={:.1}",
                     r.bytes,
                     r.errors + r.enumeration_errors,
                     r.scanned.unwrap_or_default().as_secs_f64() * 1000.,
@@ -37,7 +43,12 @@ fn main() {
                 if n >= 5 {
                     for k in 1..=5 {
                         let i = n * k / 5;
-                        let (end, bytes) = r.samples[i - 1];
+                        // Include final conflict checks and worker shutdown in the last group.
+                        let (end, bytes) = if i == n {
+                            (elapsed, r.bytes)
+                        } else {
+                            r.samples[i - 1]
+                        };
                         let dt = (end - start).as_secs_f64();
                         println!(
                             "part={k} ms={:.1} files/s={:.0} MiB/s={:.1}",
