@@ -772,39 +772,18 @@ impl Renamer {
             )
     }
 
-    fn context_menu(&self, menu: ContextMenu, cx: &Context<Self>) -> impl IntoElement {
-        let mut popup = panel()
-            .id("context-menu")
-            .occlude()
-            .w(px(238.))
-            .bg(rgb(RAISED))
-            .border_color(rgb(HOVER))
-            .shadow_lg()
-            .p(px(6.))
-            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                app.menu = None;
-                cx.notify();
-            }));
-        let item = |id: &'static str,
-                    title: &'static str,
-                    hint: &'static str,
-                    action: Command,
-                    enabled: bool| {
-            row()
-                .id(id)
-                .h(px(30.))
-                .px(px(10.))
-                .rounded(px(6.))
-                .child(label(title, 13., FG))
-                .child(spacer())
-                .child(label(hint, 12., MUTED))
-                .when(!enabled, |d| d.opacity(0.42))
-                .when(enabled, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .on_click(cx.listener(move |app, _, _, cx| app.act(action, cx)))
-                })
-        };
+    fn context_menu(
+        &self,
+        menu: ContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let dismiss = cx.listener(|app, _, _, cx| {
+            app.menu = None;
+            cx.notify();
+        });
+        let mut popup = menu::Menu::new(window, cx, dismiss);
+        let run = |command| cx.listener(move |app, _: &ClickEvent, _, cx| app.act(command, cx));
         if let (Some(i), Some(job)) = (menu.row, &self.job) {
             use RowAction::*;
             let r = job.report.lock().unwrap();
@@ -813,40 +792,40 @@ impl Renamer {
                     ("open", "打开文件", "", Open),
                     ("reveal", "在资源管理器中显示", "", Reveal),
                     ("name", "复制原文件名", "", CopyName),
-                    ("target", "复制目标文件名", "Ctrl + C", CopyTarget),
+                    ("target", "复制目标文件名", "Ctrl+C", CopyTarget),
                     ("hash", "复制哈希值", "", CopyHash),
                     ("path", "复制文件路径", "", CopyPath),
                 ] {
                     if matches!(action, CopyName) {
-                        popup = popup.child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(rgb(HOVER)));
+                        popup = popup.separator();
                     }
-                    popup = popup.child(item(
+                    popup = popup.item(
                         id,
                         title,
                         hint,
-                        Command::RowAction(action),
                         action.enabled(entry, self.applying() && self.busy()),
-                    ));
+                        run(Command::RowAction(action)),
+                    );
                 }
             }
         } else {
             popup = popup
-                .child(item(
+                .item(
                     "browse-menu",
                     "选择文件夹…",
-                    "Ctrl + O",
-                    Command::Browse,
+                    "Ctrl+O",
                     !self.busy(),
-                ))
-                .child(item(
+                    run(Command::Browse),
+                )
+                .item(
                     "refresh-menu",
                     "重新扫描",
                     "F5",
-                    Command::Preview,
                     !self.busy() && !self.config.root.as_os_str().is_empty(),
-                ));
+                    run(Command::Preview),
+                );
         }
-        anchored().position(menu.position).child(popup)
+        popup.show(menu.position, window.viewport_size())
     }
 
     fn sidebar(&self, compact: bool) -> Div {
@@ -1165,7 +1144,9 @@ impl Render for Renamer {
                     .child(self.sidebar(window.viewport_size().height < px(740.))),
             )
             .child(footer)
-            .when_some(self.menu, |d, menu| d.child(self.context_menu(menu, cx)))
+            .when_some(self.menu, |d, menu| {
+                d.child(self.context_menu(menu, window, cx))
+            })
             .when(self.confirming || self.editing.is_some(), |d| {
                 d.child(self.modal(cx))
             })

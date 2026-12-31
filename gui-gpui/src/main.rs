@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod menu;
 mod view;
 
 use file_renamer_gpui::*;
