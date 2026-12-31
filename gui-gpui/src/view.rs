@@ -157,6 +157,54 @@ fn mark() -> Div {
         )
 }
 
+// Geometry shared by paint and hit testing, in logical window coordinates.
+struct Thumb {
+    origin: Pixels,
+    top: Pixels,
+    height: Pixels,
+    travel: Pixels,
+    max: Pixels,
+}
+
+impl Thumb {
+    fn new(handle: &ScrollHandle) -> Option<Self> {
+        let bounds = handle.bounds();
+        let h = bounds.size.height;
+        let max = handle.max_offset().height;
+        if max <= px(0.) || h <= px(20.) {
+            return None;
+        }
+        let height = (h * (h / (h + max))).max(px(20.));
+        let travel = h - height;
+        if travel <= px(0.) {
+            return None;
+        }
+        let origin = bounds.origin.y;
+        let top = origin + travel * (-handle.offset().y / max).clamp(0., 1.);
+        Some(Self {
+            origin,
+            top,
+            height,
+            travel,
+            max,
+        })
+    }
+
+    fn grab(&self, y: Pixels) -> f32 {
+        let fraction = (y - self.top) / self.height;
+        if (0.0..=1.0).contains(&fraction) {
+            fraction
+        } else {
+            0.5
+        }
+    }
+
+    fn offset(&self, y: Pixels, grab: f32) -> Pixels {
+        let fraction = ((y - self.origin - self.height * grab) / self.travel).clamp(0., 1.);
+        -self.max * fraction
+    }
+}
+
 impl Renamer {
     fn state(&self) -> &'static str {
         let s = &self.stats;
@@ -494,7 +542,16 @@ impl Renamer {
                 }),
             );
         }
-        let mut body = panel().flex_1().min_w_0().child(head);
+        let mut body = panel()
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|app, e: &MouseDownEvent, _, cx| {
+                    app.show_menu(e.position, None, cx);
+                }),
+            )
+            .child(head);
         if s.indexed == 0 {
             return body.child(self.empty(cx));
         }
@@ -545,6 +602,12 @@ impl Renamer {
                                 .bg(rgb(if selected { HOVER } else { PANEL }))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(RAISED)))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                                        app.show_menu(e.position, Some(i), cx);
+                                    }),
+                                )
                                 .on_click(
                                     cx.listener(move |app, _, _, cx| {
                                         app.act(Command::Select(i), cx)
@@ -593,46 +656,7 @@ impl Renamer {
         )
         .track_scroll(self.scroll.clone())
         .size_full();
-        let handle = self.scroll.0.borrow().base_handle.clone();
-        let rail = div()
-            .id("rail")
-            .absolute()
-            .right_0()
-            .top_0()
-            .bottom_0()
-            .w(px(12.))
-            .hover(|d| d.bg(rgba(0xffffff0a)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, e: &MouseDownEvent, _, cx| {
-                    app.seek(e.position.y);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|app, e: &MouseMoveEvent, _, cx| {
-                if e.dragging() {
-                    app.seek(e.position.y);
-                    cx.notify();
-                }
-            }))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let h = bounds.size.height;
-                        let max = handle.max_offset().height;
-                        if max <= px(0.) || h <= px(20.) {
-                            return;
-                        }
-                        let thumb = (h * (h / (h + max))).max(px(20.));
-                        let y = (h - thumb) * (-handle.offset().y / max).clamp(0., 1.);
-                        let rect =
-                            Bounds::new(bounds.origin + point(px(3.), y), size(px(6.), thumb));
-                        window.paint_quad(fill(rect, rgb(0x656568)).corner_radii(px(3.)));
-                    },
-                )
-                .size_full(),
-            );
+        let rail = self.scrollbar(cx);
         body = body.child(div().relative().flex_1().min_h_0().child(list).child(rail));
         if let (Some(i), Some(job)) = (self.selected, &self.job) {
             let r = job.report.lock().unwrap();
@@ -650,7 +674,8 @@ impl Renamer {
                                 .min_w_0()
                                 .gap(px(5.))
                                 .child(
-                                    label(item.path.display().to_string(), 12., MUTED).truncate(),
+                                    label(current_path(item).display().to_string(), 12., MUTED)
+                                        .truncate(),
                                 )
                                 .child(
                                     label(item.target.to_string_lossy().into_owned(), 13., FG)
@@ -662,7 +687,7 @@ impl Renamer {
                             cx,
                             "copy",
                             "复制新名称",
-                            Command::Copy,
+                            Command::RowAction(RowAction::CopyTarget),
                             false,
                             !item.target.is_empty(),
                         )),
@@ -672,17 +697,156 @@ impl Renamer {
         body
     }
 
-    fn seek(&self, y: Pixels) {
+    fn drag_thumb(&self, y: Pixels, cx: &mut Context<Self>) {
+        let Some(grab) = self.thumb_grab else { return };
         let handle = self.scroll.0.borrow().base_handle.clone();
-        let bounds = handle.bounds();
-        let max = handle.max_offset().height;
-        let h = bounds.size.height;
-        if max <= px(0.) || h <= px(20.) {
-            return;
+        if let Some(thumb) = Thumb::new(&handle) {
+            handle.set_offset(point(px(0.), thumb.offset(y, grab)));
         }
-        let thumb = (h * (h / (h + max))).max(px(20.));
-        let frac = ((y - bounds.origin.y - thumb * 0.5) / (h - thumb)).clamp(0., 1.);
-        handle.set_offset(point(px(0.), -max * frac));
+        cx.notify();
+    }
+
+    fn scrollbar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let grabbed = self.thumb_grab.is_some();
+        let moved = cx.listener(|app, e: &MouseMoveEvent, _, cx| {
+            if e.dragging() {
+                app.drag_thumb(e.position.y, cx);
+            } else if app.thumb_grab.take().is_some() {
+                cx.notify();
+            }
+        });
+        let released = cx.listener(|app, e: &MouseUpEvent, _, cx| {
+            app.drag_thumb(e.position.y, cx);
+            app.thumb_grab = None;
+        });
+        div()
+            .id("rail")
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .w(px(12.))
+            .block_mouse_except_scroll()
+            .hover(|d| d.bg(rgba(0xffffff0a)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, e: &MouseDownEvent, _, cx| {
+                    let handle = app.scroll.0.borrow().base_handle.clone();
+                    if let Some(thumb) = Thumb::new(&handle) {
+                        let grab = thumb.grab(e.position.y);
+                        app.thumb_grab = Some(grab);
+                        handle.set_offset(point(px(0.), thumb.offset(e.position.y, grab)));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        // GPUI captures the mouse on Windows. Listen outside the rail's hitbox
+                        // and install before the press so an immediate release isn't missed.
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && (grabbed || e.dragging()) {
+                                moved(e, window, cx);
+                            }
+                        });
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                                released(e, window, cx);
+                            }
+                        });
+                        if let Some(thumb) = Thumb::new(&handle) {
+                            let rect = Bounds::new(
+                                point(bounds.origin.x + px(3.), thumb.top),
+                                size(px(6.), thumb.height),
+                            );
+                            let color = if grabbed { MUTED } else { 0x656568 };
+                            window.paint_quad(fill(rect, rgb(color)).corner_radii(px(3.)));
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+
+    fn context_menu(&self, menu: ContextMenu, cx: &Context<Self>) -> impl IntoElement {
+        let mut popup = panel()
+            .id("context-menu")
+            .occlude()
+            .w(px(238.))
+            .bg(rgb(RAISED))
+            .border_color(rgb(HOVER))
+            .shadow_lg()
+            .p(px(6.))
+            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                app.menu = None;
+                cx.notify();
+            }));
+        let item = |id: &'static str,
+                    title: &'static str,
+                    hint: &'static str,
+                    action: Command,
+                    enabled: bool| {
+            row()
+                .id(id)
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .child(label(title, 13., FG))
+                .child(spacer())
+                .child(label(hint, 12., MUTED))
+                .when(!enabled, |d| d.opacity(0.42))
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .on_click(cx.listener(move |app, _, _, cx| app.act(action, cx)))
+                })
+        };
+        if let (Some(i), Some(job)) = (menu.row, &self.job) {
+            use RowAction::*;
+            let r = job.report.lock().unwrap();
+            if let Some(entry) = r.rows.get(i) {
+                for (id, title, hint, action) in [
+                    ("open", "打开文件", "", Open),
+                    ("reveal", "在资源管理器中显示", "", Reveal),
+                    ("name", "复制原文件名", "", CopyName),
+                    ("target", "复制目标文件名", "Ctrl + C", CopyTarget),
+                    ("hash", "复制哈希值", "", CopyHash),
+                    ("path", "复制文件路径", "", CopyPath),
+                ] {
+                    if matches!(action, CopyName) {
+                        popup = popup.child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(rgb(HOVER)));
+                    }
+                    popup = popup.child(item(
+                        id,
+                        title,
+                        hint,
+                        Command::RowAction(action),
+                        action.enabled(entry, self.applying() && self.busy()),
+                    ));
+                }
+            }
+        } else {
+            popup = popup
+                .child(item(
+                    "browse-menu",
+                    "选择文件夹…",
+                    "Ctrl + O",
+                    Command::Browse,
+                    !self.busy(),
+                ))
+                .child(item(
+                    "refresh-menu",
+                    "重新扫描",
+                    "F5",
+                    Command::Preview,
+                    !self.busy() && !self.config.root.as_os_str().is_empty(),
+                ));
+        }
+        anchored().position(menu.position).child(popup)
     }
 
     fn sidebar(&self, compact: bool) -> Div {
@@ -977,6 +1141,12 @@ impl Render for Renamer {
             .bg(rgb(BG))
             .overflow_hidden()
             .on_key_down(cx.listener(Self::key))
+            .when_some(self.menu, |d, _| {
+                d.on_scroll_wheel(cx.listener(|app, _, _, cx| {
+                    app.menu = None;
+                    cx.notify();
+                }))
+            })
             .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
                 if let Some(p) = paths.paths().first() {
                     app.choose(p.clone(), cx)
@@ -995,8 +1165,31 @@ impl Render for Renamer {
                     .child(self.sidebar(window.viewport_size().height < px(740.))),
             )
             .child(footer)
+            .when_some(self.menu, |d, menu| d.child(self.context_menu(menu, cx)))
             .when(self.confirming || self.editing.is_some(), |d| {
                 d.child(self.modal(cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Thumb, px};
+
+    #[test]
+    fn dragging_keeps_grab_position_and_clamps_at_both_ends() {
+        let thumb = Thumb {
+            origin: px(100.),
+            top: px(150.),
+            height: px(40.),
+            travel: px(200.),
+            max: px(1000.),
+        };
+        let grab = thumb.grab(px(155.));
+        assert_eq!(thumb.offset(px(155.), grab), px(-250.));
+        assert_eq!(thumb.offset(px(205.), grab), px(-500.));
+        assert_eq!(thumb.offset(px(-25.), grab), px(0.));
+        assert_eq!(thumb.offset(px(800.), grab), px(-1000.));
+        assert_eq!(thumb.grab(px(250.)), 0.5);
     }
 }

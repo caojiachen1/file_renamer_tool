@@ -43,7 +43,46 @@ enum Command {
     Threads(i32),
     Filter(Filter),
     Select(usize),
-    Copy,
+    RowAction(RowAction),
+}
+
+#[derive(Clone, Copy)]
+enum RowAction {
+    Open,
+    Reveal,
+    CopyName,
+    CopyTarget,
+    CopyHash,
+    CopyPath,
+}
+
+impl RowAction {
+    fn enabled(self, row: &Row, renaming: bool) -> bool {
+        match self {
+            Self::CopyTarget | Self::CopyHash => !row.target.is_empty(),
+            Self::CopyName => true,
+            Self::Open | Self::Reveal | Self::CopyPath => !renaming,
+        }
+    }
+}
+
+fn current_path(row: &Row) -> PathBuf {
+    let path = if row.status == Status::Renamed {
+        row.path.with_file_name(&row.target)
+    } else {
+        row.path.clone()
+    };
+    if path.is_absolute() {
+        path
+    } else {
+        std::path::absolute(&path).unwrap_or(path)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ContextMenu {
+    position: Point<Pixels>,
+    row: Option<usize>,
 }
 
 #[derive(Default)]
@@ -86,6 +125,8 @@ struct Renamer {
     indices: Vec<usize>,
     selected: Option<usize>,
     scroll: UniformListScrollHandle,
+    thumb_grab: Option<f32>,
+    menu: Option<ContextMenu>,
 }
 
 impl Drop for Renamer {
@@ -100,6 +141,14 @@ impl Renamer {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
+        cx.observe_window_activation(window, |app, window, cx| {
+            if !window.is_window_active() {
+                app.thumb_grab = None;
+                app.menu = None;
+                cx.notify();
+            }
+        })
+        .detach();
         let mut app = Self {
             config: Settings {
                 root: PathBuf::new(),
@@ -120,6 +169,8 @@ impl Renamer {
             filter: Filter::All,
             indices: vec![],
             selected: None,
+            thumb_grab: None,
+            menu: None,
             scroll: UniformListScrollHandle::default(),
         };
         if let Some(path) = std::env::args_os().nth(1) {
@@ -153,6 +204,8 @@ impl Renamer {
         self.filter = filter;
         self.indices.clear();
         self.selected = None;
+        self.menu = None;
+        self.thumb_grab = None;
         self.scroll = UniformListScrollHandle::default();
         if filter != Filter::All
             && let Some(job) = &self.job
@@ -258,14 +311,70 @@ impl Renamer {
         s.indexed = r.rows.len();
     }
 
+    fn show_menu(&mut self, position: Point<Pixels>, row: Option<usize>, cx: &mut Context<Self>) {
+        if self.picking || self.confirming || self.editing.is_some() || self.thumb_grab.is_some() {
+            return;
+        }
+        if let Some(i) = row {
+            self.selected = Some(i);
+            self.message.clear();
+        }
+        self.menu = Some(ContextMenu { position, row });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn row_action(&mut self, action: RowAction, cx: &mut Context<Self>) {
+        let (Some(i), Some(job)) = (self.selected, &self.job) else {
+            return;
+        };
+        // Don't hold the worker lock across clipboard or shell operations.
+        let Some(row) = job.report.lock().unwrap().rows.get(i).cloned() else {
+            return;
+        };
+        if !action.enabled(&row, self.applying() && self.busy()) {
+            return;
+        }
+        use RowAction::*;
+        let (text, message) = match action {
+            Open => return cx.open_with_system(&current_path(&row)),
+            Reveal => return cx.reveal_path(&current_path(&row)),
+            CopyName => (
+                row.path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                "已复制原文件名",
+            ),
+            CopyTarget => (
+                row.target.to_string_lossy().into_owned(),
+                "已复制目标文件名",
+            ),
+            CopyHash => (
+                std::path::Path::new(&row.target)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                "已复制哈希值",
+            ),
+            CopyPath => (current_path(&row).display().to_string(), "已复制文件路径"),
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.message = message.into();
+    }
+
     fn act(&mut self, a: Command, cx: &mut Context<Self>) {
         use Command::*;
-        if self.picking || (self.busy() && !matches!(a, Stop | Select(_) | Copy)) {
+        if self.picking || (self.busy() && !matches!(a, Stop | Select(_) | RowAction(_))) {
             return;
         }
         if (self.confirming || self.editing.is_some()) && !matches!(a, Dismiss | Apply) {
             return;
         }
+        self.menu = None;
+        self.thumb_grab = None;
         match a {
             Browse => {
                 self.picking = true;
@@ -380,17 +489,7 @@ impl Renamer {
                 self.selected = Some(i);
                 self.message.clear();
             }
-            Copy => {
-                if let (Some(i), Some(job)) = (self.selected, &self.job) {
-                    let r = job.report.lock().unwrap();
-                    if let Some(row) = r.rows.get(i) {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            row.target.to_string_lossy().into_owned(),
-                        ));
-                        self.message = "已复制目标文件名".into();
-                    }
-                }
-            }
+            RowAction(action) => self.row_action(action, cx),
         }
         cx.notify();
     }
@@ -403,6 +502,17 @@ impl Renamer {
                 .and_then(|c| c.text())
                 .unwrap_or_default()
         };
+        if self.menu.is_some() || self.thumb_grab.is_some() {
+            if k.key == "escape" {
+                self.menu = None;
+                self.thumb_grab = None;
+                cx.notify();
+                return;
+            }
+            if self.menu.take().is_some() {
+                cx.notify();
+            }
+        }
         if k.key == "escape" {
             self.act(
                 if self.busy() {
@@ -455,7 +565,7 @@ impl Renamer {
                 }
             }
             "f5" => self.act(Command::Preview, cx),
-            "c" if ctrl => self.act(Command::Copy, cx),
+            "c" if ctrl => self.act(Command::RowAction(RowAction::CopyTarget), cx),
             "home" | "end" if self.stats.indexed > 0 => {
                 let n = if self.filter == Filter::All {
                     self.stats.indexed
@@ -501,4 +611,30 @@ fn main() {
         .unwrap();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Row, RowAction, Status, current_path};
+
+    #[test]
+    fn row_actions_use_actual_name_and_reject_missing_targets() {
+        let mut row = Row {
+            path: r"C:\samples\before.jpg".into(),
+            size: 10,
+            target: "after.jpg".into(),
+            status: Status::Ready,
+        };
+        assert_eq!(current_path(&row), row.path);
+        assert!(!RowAction::Open.enabled(&row, true));
+        assert!(!RowAction::CopyPath.enabled(&row, true));
+        row.status = Status::Renamed;
+        assert_eq!(current_path(&row), row.path.with_file_name("after.jpg"));
+        row.status = Status::ReadError;
+        row.target.clear();
+        assert_eq!(current_path(&row), row.path);
+        assert!(RowAction::CopyPath.enabled(&row, false));
+        assert!(!RowAction::CopyHash.enabled(&row, false));
+        assert!(!RowAction::CopyTarget.enabled(&row, false));
+    }
 }
