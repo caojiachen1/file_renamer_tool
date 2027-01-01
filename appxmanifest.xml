@@ -16,10 +16,11 @@
   <Identity
     Name="FileRenamerTool"
     Publisher="CN=Developer"
-    Version="0.1.0.0" />
+    ProcessorArchitecture="x64"
+    Version="0.2.0.0" />
 
   <Properties>
-    <DisplayName>file-renamer-tool</DisplayName>
+    <DisplayName>File Renamer</DisplayName>
     <PublisherDisplayName>Developer</PublisherDisplayName>
     <Logo>icons\StoreLogo.png</Logo>
   </Properties>
@@ -36,14 +37,14 @@
 
   <Applications>
     <Application Id="FileRenamerTool"
-      Executable="file-renamer-tool.exe"
+      Executable="FileRenamer.exe"
       EntryPoint="Windows.FullTrustApplication"
       uap10:TrustLevel="mediumIL"
       uap10:RuntimeBehavior="packagedClassicApp">
 
       <uap:VisualElements
-        DisplayName="file-renamer-tool"
-        Description="file-renamer-tool application"
+        DisplayName="File Renamer"
+        Description="Preview and rename files by their content hashes"
         BackgroundColor="transparent"
         Square150x150Logo="icons\Square150x150Logo.png"
         Square44x44Logo="icons\Square44x44Logo.png">
@@ -53,10 +54,10 @@
       <Extensions>
         <desktop7:Extension Category="windows.shortcut">
           <desktop7:Shortcut
-            File="$(Desktop)\file-renamer-tool.lnk"
+            File="$(Desktop)\File Renamer.lnk"
             Icon="icons\icon.ico"
-            desktop10:DisplayName="file-renamer-tool"
-            Description="file-renamer-tool application" />
+            desktop10:DisplayName="File Renamer"
+            Description="Preview and rename files by their content hashes" />
         </desktop7:Extension>
       </Extensions>
     </Application>

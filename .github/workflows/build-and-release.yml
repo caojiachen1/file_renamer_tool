@@ -375,7 +375,7 @@ jobs:
         Write-Host "Building Rust version..."
         Set-Location rust
         
-        cargo build --release
+        cargo build --release --locked
         if ($LASTEXITCODE -ne 0) {
           Write-Error "Rust build failed!"
           exit 1
@@ -385,22 +385,10 @@ jobs:
         Write-Host "✅ Rust build completed!"
         Get-ChildItem rust\target\release\*.exe
 
-    - name: Build iced GUI version
+    - name: Test and build GPUI desktop app
       shell: pwsh
-      run: |
-        Write-Host "Building iced GUI version..."
-        Set-Location gui
-        
-        cargo build --release
-        if ($LASTEXITCODE -ne 0) {
-          Write-Error "iced GUI build failed!"
-          exit 1
-        }
-        
-        Set-Location ..
-        Write-Host "✅ iced GUI build completed!"
-        Get-ChildItem gui\target\release\*.exe
-        
+      run: ./gui/build.ps1 -Test
+
     - name: Verify build artifacts
       shell: pwsh
       run: |
@@ -436,46 +424,22 @@ jobs:
       shell: pwsh
       run: |
         Write-Host "Preparing release files..."
-        $build_description = "cpp"
-        $performance_note = "C++ version"
-        
-        # Create release directory
-        New-Item -ItemType Directory -Force -Path "release-assets"
-        
-        # Copy the main executable file
         $version = "${{ steps.version.outputs.version }}"
-        $release_name = "file_renamer_cli_$($version)_windows_x64_$build_description.exe"
-        Copy-Item "cpp\build\Release\file_renamer_cli.exe" "release-assets\$release_name"
-        
-        # Copy Rust executable
-        $rust_exe = "rust\target\release\file_renamer.exe"
-        if (Test-Path $rust_exe) {
-          $rust_name = "file_renamer_cli_$($version)_windows_x64_rust.exe"
-          Copy-Item $rust_exe "release-assets\$rust_name"
-          Write-Host "Rust executable prepared: $rust_name"
-        } else {
-          Write-Host "Warning: Rust executable not found at $rust_exe"
+        $assets = @{
+          "cpp"  = "cpp/build/Release/file_renamer_cli.exe"
+          "rust" = "rust/target/release/file_renamer.exe"
+          "gui"  = "gui/target/release/FileRenamer.exe"
         }
-        
-        # Copy iced GUI executable
-        $gui_exe = "gui\target\release\FileRenamer.exe"
-        if (Test-Path $gui_exe) {
-          $gui_name = "file_renamer_cli_$($version)_windows_x64_gui.exe"
-          Copy-Item $gui_exe "release-assets\$gui_name"
-          Write-Host "iced GUI executable prepared: $gui_name"
-        } else {
-          Write-Host "Warning: iced GUI executable not found at $gui_exe"
+        New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+        foreach ($key in $assets.Keys) {
+          $source = $assets[$key]
+          if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            throw "Missing release asset $source"
+          }
+          $name = "file_renamer_cli_$($version)_windows_x64_$key.exe"
+          Copy-Item -LiteralPath $source -Destination "release-assets/$name"
         }
-        
-        Write-Host "Release file preparation complete ($performance_note):"
-        Get-ChildItem "release-assets" | ForEach-Object {
-          Write-Host "  - $($_.Name) ($([math]::Round($_.Length/1KB, 2)) KB)"
-        }
-        
-        # Output build type information for subsequent steps
-        Write-Output "build_description=$build_description" >> $env:GITHUB_OUTPUT
-        Write-Output "performance_note=$performance_note" >> $env:GITHUB_OUTPUT
-        
+
     - name: Create release notes
       shell: pwsh
       run: |
@@ -489,7 +453,7 @@ jobs:
         # Create release notes
         $content = @()
         
-        $content += "## 📦 File Renamer CLI Tool $version (CPU Version)"
+        $content += "## 📦 File Renamer $version (GPUI desktop, Rust CLI and C++ CLI)"
         
         # Add commit information
         if ($commit_message) {
@@ -507,14 +471,14 @@ jobs:
           $content += ""
         }
         $content | Out-File "release-notes.md" -Encoding UTF8
-        Write-Host "Release notes generated (cpu version)"
+        Write-Host "Release notes generated"
 
     - name: Create Release
       id: create_release
       shell: pwsh
       run: |
         $version = "${{ steps.version.outputs.version }}"
-        $release_name = "File Renamer CLI Tool $version"
+        $release_name = "File Renamer $version"
         
         # Check if the Release already exists
         try {
@@ -646,84 +610,19 @@ jobs:
             exit 1
           }
         }
-        
-        try {
-          $headers = @{
-            'Authorization' = 'token ${{ secrets.GITHUB_TOKEN }}'
-            'Content-Type' = 'application/octet-stream'
-          }
-          
-          # Check if file with same name already exists in Release
-          $release_id = "${{ steps.create_release.outputs.id }}"
-          $assets_url = "https://api.github.com/repos/${{ github.repository }}/releases/$release_id/assets"
-          
-          Write-Host "Checking existing files..."
-          try {
-            $existing_assets = Invoke-RestMethod -Uri $assets_url -Headers @{
-              'Authorization' = 'token ${{ secrets.GITHUB_TOKEN }}'
-              'Accept' = 'application/vnd.github.v3+json'
-            }
-            
-            $existing_asset = $existing_assets | Where-Object { $_.name -eq $asset_name }
-            
-            if ($existing_asset) {
-              Write-Host "File $asset_name already exists in Release, deleting old version"
-              $delete_url = "https://api.github.com/repos/${{ github.repository }}/releases/assets/$($existing_asset.id)"
-              Invoke-RestMethod -Uri $delete_url -Method DELETE -Headers @{
-                'Authorization' = 'token ${{ secrets.GITHUB_TOKEN }}'
-              }
-              Write-Host "Old version deleted"
-            } else {
-              Write-Host "File $asset_name does not exist, preparing to upload new file"
-            }
-          } catch {
-            Write-Host "Error checking existing files, continuing with upload: $($_.Exception.Message)"
-          }
-          
-          # Prepare upload URL
-          $upload_url_clean = $upload_url -replace '\{\?name,label\}', "?name=$asset_name"
-          Write-Host "Upload URL: $upload_url_clean"
-          
-          # Read file and upload
-          $file_bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $asset_path))
-          Write-Host "File size: $([math]::Round($file_bytes.Length/1KB, 2)) KB"
-          
-          $response = Invoke-RestMethod -Uri $upload_url_clean -Method POST -Headers $headers -Body $file_bytes
-          
-          Write-Host "✓ File upload successful: $asset_name"
-          Write-Host "  Download URL: $($response.browser_download_url)"
-          Write-Host "  File size: $([math]::Round($response.size/1KB, 2)) KB"
-          
-        } catch {
-          Write-Error "File upload failed: $($_.Exception.Message)"
-          Write-Error "Status code: $($_.Exception.Response.StatusCode)"
-          Write-Error "Status description: $($_.Exception.Response.StatusDescription)"
-          
-          if ($_.Exception.Response) {
-            try {
-              $reader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
-              $responseBody = $reader.ReadToEnd()
-              Write-Error "Response content: $responseBody"
-            } catch {
-              Write-Host "Unable to read response content"
-            }
-          }
-          exit 1
-        }
 
     - name: Build Summary
       shell: pwsh
       run: |
         $created = "${{ steps.create_release.outputs.created }}"
         $action = if ($created -eq "true") { "Created" } else { "Reused" }
-        $performance_note = "${{ steps.prepare_release_assets.outputs.performance_note }}"
         
         Write-Host "🎉 Build and release completed!"
         Write-Host ""
         Write-Host "📋 Build Summary:"
         Write-Host "  Version: ${{ steps.version.outputs.version }}"
 
-        Write-Host "  Build Type: CPU Standard Version"
+        Write-Host "  Builds: GPUI desktop, Rust CLI and C++ CLI"
         
         Write-Host "  Release Operation: $action"
         Write-Host "  Release URL: ${{ steps.create_release.outputs.html_url }}"

@@ -647,7 +647,7 @@ pub fn process_batch_mode(
 }
 
 /// Batch worker: processes files in batch chunks, uses reporter directly
-/// (no stdout print — that would deadlock in Tauri where nobody reads stdout).
+/// Avoid direct stdout writes when the caller has no console reader.
 fn batch_worker_fn(
     ctx: Arc<WorkerContext>,
     batches: Vec<Vec<ScannedFile>>,
@@ -748,7 +748,7 @@ fn batch_worker_fn(
 
             ctx.processed_count.fetch_add(1, Ordering::Relaxed);
 
-            // Use reporter instead of print! — works in both CLI and Tauri
+            // Keep progress on the caller's reporting channel.
             reporter.on_output(&out);
         }
     }

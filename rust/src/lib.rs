@@ -32,7 +32,7 @@ pub struct ProcessOptions {
 }
 
 /// Trait for receiving progress output from processing.
-/// Implement this to forward output to Tauri events, stdout, etc.
+/// Implement this to forward output to a caller or stdout.
 pub trait ProgressReporter: Send + Sync {
     fn on_output(&self, text: &str);
 }

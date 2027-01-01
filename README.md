@@ -1,14 +1,14 @@
 # File Renamer Tool
 
-A batch file renaming tool that uses hash algorithms (MD5, SHA1, SHA256, SHA512, CRC32, BLAKE2B) to rename files. Available as CLI tools (C++ and Rust), a Tauri desktop application, and GPUI, egui and iced native GUIs.
+A batch file renaming tool that uses hash algorithms (MD5, SHA1, SHA256, SHA512, CRC32, BLAKE2B) to rename files. The Windows desktop app uses GPUI. Rust and C++ command-line tools are also available.
 
 ## GPUI desktop edition for Windows
 
 Build with Rust (MSVC), Visual Studio C++ build tools and a Windows SDK with `fxc.exe`. The script detects the SDK installation, including installations outside the system drive. Set `GPUI_FXC_PATH` to override detection.
 
 ```powershell
-.\gui-gpui\build.ps1 -Test -Benchmark
-.\gui-gpui\target\release\FileRenamer.exe
+.\gui\build.ps1 -Test -Benchmark
+.\gui\target\release\FileRenamer.exe
 ```
 
 Choose a folder with **Ctrl+O**, drop it onto the window, or paste a path with **Ctrl+V**. Each starts a read-only preview. Passing a directory on the command line fills the path without starting the scan. Press **F5** to rescan after changing settings. The default scans common image extensions in the selected directory. Enable **子目录** for recursion. Directory entries marked as reparse points are skipped.
@@ -26,36 +26,30 @@ Choose a folder with **Ctrl+O**, drop it onto the window, or paste a path with *
 Omit the thread count or use `0` for automatic concurrency. A positive count fixes the pool size (up to 64). The output reports the final worker count.
 
 ```powershell
-.\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages'
-.\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages' 24
-.\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages' 24 steady
-.\gui-gpui\target\release\examples\throughput.exe 'D:\SampleImages' 24 cached
+.\gui\target\release\examples\throughput.exe 'D:\SampleImages'
+.\gui\target\release\examples\throughput.exe 'D:\SampleImages' 24
+.\gui\target\release\examples\throughput.exe 'D:\SampleImages' 24 steady
+.\gui\target\release\examples\throughput.exe 'D:\SampleImages' 24 cached
 ```
 
 These commands run a recursive MD5 preview without opening the GUI. They print totals, first result and enumeration timings, and throughput over five equal-count groups. Enumeration overlaps hashing. The measured duration excludes GUI startup and rename execution. Compare repeated runs on the same files with similar background disk activity. An initial burst from the OS cache can raise the average while increasing variation between groups.
 
+## Windows packaging
+
+Run `scripts/msix.bat -Unsigned` to build the desktop app and Rust CLI and package them in `build/GPUI/FileRenamer-x64-unsigned.msix` for inspection. For a signed package, provide a local `devcert.pfx` matching the manifest publisher and run `scripts/msix.bat`. This writes `build/GPUI/FileRenamer-x64.msix`. The script uses MakeAppx and SignTool from the Windows SDK and does not install certificates.
+
+GitHub releases contain three Windows x64 executables. The `_gui.exe` download runs the GPUI desktop app. The `_rust.exe` and `_cpp.exe` downloads are standalone CLI builds.
+
 ## Project Structure
 
-```
+```text
 FileRenamerTool/
-├── cpp/                    # C++ CLI implementation
-│   ├── file_renamer_cli.cpp
-│   ├── CMakeLists.txt
-│   └── build.bat
-├── rust/                   # Rust library + CLI
-│   ├── Cargo.toml
-│   ├── build.bat
-│   └── src/
-├── gui-gpui/               # GPUI desktop application and parallel preview engine
-├── gui-iced/               # iced native GUI
-├── gui/                    # egui native GUI
-│   ├── Cargo.toml
-│   └── src/
-├── src-tauri/              # Tauri desktop application
-│   ├── src/
-│   ├── Cargo.toml
-│   └── tauri.conf.json
-└── package.json
+├── gui/          # GPUI desktop app, preview engine, tests and benchmark
+├── rust/         # Shared hashing library and Rust CLI
+├── cpp/          # C++ CLI
+├── assets/       # Application icon in ICO and PNG formats
+├── icons/        # Windows package logo sizes
+└── scripts/      # MSIX packaging
 ```
 
 ## CLI Versions
@@ -129,57 +123,6 @@ file_renamer.exe C:\MyFiles -e -x txt -t 8
 # Auto-confirm execution
 file_renamer.exe C:\MyFiles -e -y
 ```
-
-## Legacy egui Native GUI
-
-A native desktop application built with egui, featuring a Fluent Design dark theme.
-
-**Features:**
-- Native GPU-accelerated rendering
-- Fluent Design dark theme (accent colors, rounded corners, clean typography)
-- Real-time streaming output with scrollable text area
-- All CLI options available in the GUI
-- Direct library integration (no external process spawning)
-
-**Build:**
-```cmd
-cd gui
-cargo build --release
-```
-
-**Run:**
-```cmd
-gui\target\release\FileRenamer.exe
-```
-
-## Tauri Desktop Application
-
-A desktop GUI built with Tauri 2, providing a visual interface for the CLI tool.
-
-**Features:**
-- Browse and select directories
-- Choose hash algorithm and processing mode
-- Configure thread count and batch size
-- Real-time streaming output
-- Start/stop processing
-
-**Development:**
-```cmd
-npm install
-npm run dev
-```
-
-**Build:**
-```cmd
-npm run build
-```
-
-The Tauri app looks for the CLI executable in the following order:
-1. `file_renamer.exe` (project root)
-2. `rust/target/release/file_renamer.exe`
-3. `rust/target/debug/file_renamer.exe`
-4. `cpp/build/Release/file_renamer_cli.exe`
-5. `cpp/build/Debug/file_renamer_cli_d.exe`
 
 ## How It Works
 

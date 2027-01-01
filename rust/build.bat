@@ -12,7 +12,7 @@ if errorlevel 1 (
 )
 
 echo Building Rust CLI in release mode...
-cargo build --release
+cargo build --locked --release
 if errorlevel 1 (
     echo Failed to build Rust CLI
     pause
@@ -28,12 +28,4 @@ if errorlevel 1 (
     echo   Warning: Failed to copy to root
 ) else (
     echo   Successfully copied to: ..\file_renamer.exe
-)
-
-echo Copying to src-tauri\binaries\...
-copy "target\release\file_renamer.exe" "..\src-tauri\binaries\file_renamer-x86_64-pc-windows-msvc.exe" >nul
-if errorlevel 1 (
-    echo   Warning: Failed to copy to binaries
-) else (
-    echo   Successfully copied to: ..\src-tauri\binaries\file_renamer-x86_64-pc-windows-msvc.exe
 )

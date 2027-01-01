@@ -1,10 +1,4 @@
-# Node
-node_modules/
-
 */target/
-
-# Tauri build output
-dist/
 
 # Build outputs
 build/**/*.ilk
@@ -69,7 +63,7 @@ build/
 .*/
 
 *test*/
-!gui-gpui/tests/
+!gui/tests/
 *.msix
 
 # Development certificate
